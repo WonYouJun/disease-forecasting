@@ -3,6 +3,7 @@ from __future__ import annotations
 import io
 import json
 import os
+import time
 from datetime import datetime
 from pathlib import Path
 from typing import Any
@@ -162,6 +163,46 @@ def prepare_image_bytes(raw_bytes: bytes, max_side: int = 1280) -> tuple[bytes, 
         return buf.getvalue(), "image/jpeg"
 
 
+DEFAULT_PRIMARY_MODEL = "gemini-4-hydrogen"
+DEFAULT_FALLBACK_MODELS = ["gemini-3.1-flash-lite", "gemini-4-argon"]
+
+
+def build_model_chain() -> list[str]:
+    primary = get_secret("GEMINI_MODEL", DEFAULT_PRIMARY_MODEL) or DEFAULT_PRIMARY_MODEL
+    raw_fallbacks = get_secret("GEMINI_FALLBACK_MODELS", "")
+    if raw_fallbacks:
+        fallbacks = [m.strip() for m in raw_fallbacks.split(",") if m.strip()]
+    else:
+        fallbacks = list(DEFAULT_FALLBACK_MODELS)
+
+    chain: list[str] = []
+    for m in [primary, *fallbacks]:
+        if m and m not in chain:
+            chain.append(m)
+    return chain
+
+
+def classify_gemini_error(exc: Exception) -> tuple[str, bool, bool]:
+    """Return (short_korean_reason, should_retry_same_model, can_fallback_next_model)."""
+    status_code = getattr(exc, "code", None) or getattr(exc, "status_code", None)
+    msg = str(exc)
+    low = msg.lower()
+
+    if status_code == 400 and ("api_key_invalid" in low or "api key not valid" in low):
+        return ("API 키가 유효하지 않음(400)", False, False)
+    if status_code == 403 or "permission_denied" in low:
+        return ("API 키 권한 오류 또는 모델 접근 제한(403)", False, True)
+    if status_code == 503 or "503" in low or "unavailable" in low or "high demand" in low or "overloaded" in low:
+        return ("서버 일시 혼잡·수요 급증(503)", True, True)
+    if status_code == 429 or "429" in low or "resource_exhausted" in low or "quota" in low:
+        return ("요청 한도 초과(429)", True, True)
+    if status_code in (500, 502, 504) or any(code in low for code in ("500", "502", "504", "timeout", "timed out", "connection")):
+        return ("일시적 서버·네트워크 오류", True, True)
+    if status_code == 404 or "404" in low or "not_found" in low:
+        return ("모델을 찾을 수 없음(404)", False, True)
+    return (f"응답 오류({msg[:80]})", True, True)
+
+
 def call_gemini_scout(
     *,
     crop: str,
@@ -170,14 +211,15 @@ def call_gemini_scout(
     image_bytes: bytes | None,
     image_mime: str,
     history: list[dict[str, str]],
-) -> dict[str, Any]:
+) -> tuple[dict[str, Any], dict[str, Any]]:
     api_key = get_secret("GEMINI_API_KEY")
     if not api_key:
         raise RuntimeError(
             "GEMINI_API_KEY가 설정되어 있지 않습니다. Streamlit Cloud의 App Settings → Secrets에 `GEMINI_API_KEY`를 등록해 주세요."
         )
 
-    model_name = get_secret("GEMINI_MODEL", "gemini-4-hydrogen")
+    model_chain = build_model_chain()
+    primary_model = model_chain[0]
     client = genai.Client(api_key=api_key)
 
     parts: list[Any] = []
@@ -210,20 +252,56 @@ def call_gemini_scout(
 
     parts.append("\n".join(context_lines))
 
-    response = client.models.generate_content(
-        model=model_name,
-        contents=parts,
-        config=types.GenerateContentConfig(
-            system_instruction=SYSTEM_INSTRUCTION,
-            response_mime_type="application/json",
-            response_schema=ScoutResponse,
-        ),
-    )
+    attempt_notes: list[str] = []
+    total_retries = 0
+    max_attempts_per_model = 2
 
-    raw_text = (response.text or "").strip()
-    if not raw_text:
-        raise RuntimeError("모델 응답이 비어 있습니다. 잠시 후 다시 시도해 주세요.")
-    return json.loads(raw_text)
+    for model_idx, model_name in enumerate(model_chain):
+        for attempt in range(1, max_attempts_per_model + 1):
+            try:
+                response = client.models.generate_content(
+                    model=model_name,
+                    contents=parts,
+                    config=types.GenerateContentConfig(
+                        system_instruction=SYSTEM_INSTRUCTION,
+                        response_mime_type="application/json",
+                        response_schema=ScoutResponse,
+                    ),
+                )
+                raw_text = (response.text or "").strip()
+                if not raw_text:
+                    raise RuntimeError("빈 응답 수신")
+                parsed = json.loads(raw_text)
+                meta = {
+                    "model_used": model_name,
+                    "primary_model": primary_model,
+                    "fallback_used": model_idx > 0,
+                    "retried": total_retries > 0,
+                    "attempt_notes": attempt_notes,
+                }
+                return parsed, meta
+            except Exception as exc:
+                reason, should_retry, can_fallback = classify_gemini_error(exc)
+                attempt_notes.append(f"{model_name} ({attempt}차): {reason}")
+
+                if not should_retry and not can_fallback:
+                    raise RuntimeError(
+                        f"Gemini API 인증 오류가 발생했습니다: {reason}. Streamlit Secrets의 GEMINI_API_KEY를 확인해 주세요."
+                    ) from exc
+
+                if should_retry and attempt < max_attempts_per_model:
+                    total_retries += 1
+                    time.sleep(1.5)
+                    continue
+
+                if can_fallback and model_idx < len(model_chain) - 1:
+                    time.sleep(0.5)
+                    break
+
+    raise RuntimeError(
+        "현재 Gemini 모델 응답이 지연되거나 일시적으로 혼잡합니다. 잠시 후 다시 시도해 주세요.\n"
+        + " · ".join(attempt_notes)
+    )
 
 
 def init_state() -> None:
@@ -236,6 +314,7 @@ def init_state() -> None:
         "image_caption": "",
         "history": [],
         "result": None,
+        "response_meta": None,
         "checklist_state": {},
         "error_msg": None,
     }
@@ -252,6 +331,7 @@ def reset_session() -> None:
     st.session_state["image_caption"] = ""
     st.session_state["history"] = []
     st.session_state["result"] = None
+    st.session_state["response_meta"] = None
     st.session_state["checklist_state"] = {}
     st.session_state["error_msg"] = None
 
@@ -346,9 +426,9 @@ def render_scouting_workspace() -> None:
                 use_container_width=True,
             ):
                 st.session_state["error_msg"] = None
-                with st.spinner("근접 사진과 증상 단서를 분석하고 있습니다..."):
+                with st.spinner("근접 사진과 증상 단서를 분석하고 있습니다... (일시 혼잡 시 자동 재시도·전환)"):
                     try:
-                        parsed = call_gemini_scout(
+                        parsed, meta = call_gemini_scout(
                             crop=st.session_state["crop"],
                             zone_note=st.session_state["zone_note"],
                             symptom_text=st.session_state["symptom_text"],
@@ -363,6 +443,7 @@ def render_scouting_workspace() -> None:
                             {"role": "assistant", "text": parsed["assistantMessage"], "time": now_str},
                         ]
                         st.session_state["result"] = parsed
+                        st.session_state["response_meta"] = meta
                         st.session_state["checklist_state"] = {}
                     except Exception as exc:
                         st.session_state["error_msg"] = str(exc)
@@ -411,9 +492,9 @@ def render_scouting_workspace() -> None:
                 ):
                     combined_answer = "\n".join(selected_answers)
                     st.session_state["error_msg"] = None
-                    with st.spinner("추가 단서를 반영해 후보 순위를 조정하고 있습니다..."):
+                    with st.spinner("추가 단서를 반영해 후보 순위를 조정하고 있습니다... (일시 혼잡 시 자동 재시도·전환)"):
                         try:
-                            parsed = call_gemini_scout(
+                            parsed, meta = call_gemini_scout(
                                 crop=st.session_state["crop"],
                                 zone_note=st.session_state["zone_note"],
                                 symptom_text=combined_answer,
@@ -429,6 +510,7 @@ def render_scouting_workspace() -> None:
                                 ]
                             )
                             st.session_state["result"] = parsed
+                            st.session_state["response_meta"] = meta
                             st.session_state["checklist_state"] = {}
                         except Exception as exc:
                             st.session_state["error_msg"] = str(exc)
@@ -471,8 +553,20 @@ def render_scouting_workspace() -> None:
                 "follow_up": "추가 단서 반영 중",
                 "refined_guidance": "단서 반영 · 우선순위 조정",
             }
+            meta = st.session_state.get("response_meta") or {}
+            if meta.get("fallback_used"):
+                st.info(
+                    f"기본 모델({meta.get('primary_model')}) 일시 혼잡으로 대체 모델 `{meta.get('model_used')}`로 자동 전환해 응답했습니다."
+                )
+            elif meta.get("retried"):
+                st.info(
+                    f"일시적 응답 지연 후 재시도를 거쳐 `{meta.get('model_used')}` 모델로 정상 응답했습니다."
+                )
+
             with st.container(border=True):
                 st.markdown(f"### 유력 의심 후보군 · `{stage_map.get(result.get('stage', ''), '예찰 분석')}`")
+                if meta.get("model_used"):
+                    st.caption(f"응답 모델: {meta['model_used']}")
                 st.write(result["assistantMessage"])
                 st.divider()
 
