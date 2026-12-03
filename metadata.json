@@ -1,0 +1,6 @@
+{
+  "name": "온실 예찰 보조 — 병해·생리장해 1차 선별 어시스턴트",
+  "description": "스마트팜 온실 작물 근접 사진 관찰과 1~2개 핵심 단서 문답으로 병해·생리장해 의심 후보군과 현장 점검 포인트를 안내하는 예찰 보조 앱",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
