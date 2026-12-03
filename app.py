@@ -9,7 +9,6 @@ from pathlib import Path
 from typing import Any
 
 import streamlit as st
-import streamlit.components.v1 as components
 from google import genai
 from google.genai import types
 from PIL import Image
@@ -674,25 +673,6 @@ def render_scouting_workspace() -> None:
                     )
 
 
-def render_html_preview_tab() -> None:
-    st.subheader("기존 프론트엔드 HTML 화면 연동 확인")
-    dist_html = resolve_candidate_path(["dist/index.html"])
-    root_html = resolve_candidate_path(["index.html"])
-
-    if dist_html is not None:
-        st.caption(f"빌드된 HTML 경로를 찾았습니다: `{dist_html}`")
-        html_content = dist_html.read_text(encoding="utf-8")
-        components.html(html_content, height=780, scrolling=True)
-    elif root_html is not None:
-        st.info(
-            f"루트 `{root_html.name}` 파일은 Vite/React 번들 엔트리(`/src/main.tsx`)를 참조하므로 Streamlit Cloud 단독 환경에서는 정적 프리뷰만 확인 가능합니다. 실제 예찰 기능은 첫 번째 **온실 예찰 어시스턴트** 탭에서 바로 동작합니다."
-        )
-        with st.expander("루트 index.html 내용 보기"):
-            st.code(root_html.read_text(encoding="utf-8"), language="html")
-    else:
-        st.warning("연동할 `dist/index.html` 또는 `index.html` 파일을 찾지 못했습니다.")
-
-
 def main() -> None:
     st.set_page_config(
         page_title="온실 예찰 보조 — 병해·생리장해 1차 선별 어시스턴트",
@@ -709,11 +689,7 @@ def main() -> None:
             reset_session()
             st.rerun()
 
-    tab_scout, tab_html = st.tabs(["온실 예찰 어시스턴트", "기존 HTML 화면 확인"])
-    with tab_scout:
-        render_scouting_workspace()
-    with tab_html:
-        render_html_preview_tab()
+    render_scouting_workspace()
 
     st.divider()
     st.caption(
