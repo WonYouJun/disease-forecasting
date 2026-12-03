@@ -61,6 +61,8 @@ SYSTEM_INSTRUCTION = """당신은 스마트팜 온실(토마토 등 시설원예
 
 - 2~3단계 (사용자가 추가 단서 선택지나 현장 설명으로 답변한 멀티턴 시, stage = "refined_guidance" 또는 "follow_up"):
   * 기존 사진 관찰과 추가 답변을 결합해 유력 후보 순서를 갱신하세요.
+  * 추가 질문은 최대 2~3차까지만 진행합니다. 3차 추가 답변을 받은 뒤에는 더 이상 질문을 생성하지 말고(followUpQuestions = []) stage = "refined_guidance"로 최종 우선순위 요약과 현장 점검 체크리스트만 출력하세요.
+  * 단, 사진이 불명확하거나 증상이 복합적·비정형이어서 분석하기 어려운 병증일 경우에만 예외적으로 isDifficultCase = true로 표시하고 4차 추가 질문 1개를 허용합니다. 4차 답변 이후에는 무조건 질문을 끝내고 최종 요약만 출력하세요.
   * 현장에서 바로 확인해야 할 체크포인트와 안전 조치(즉시 확인 vs 재배사 승인 필요)를 구분해 정리하세요.
 
 [응답 제약]
@@ -112,6 +114,14 @@ class ScoutResponse(BaseModel):
     followUpQuestions: list[FollowUpQuestion]
     fieldChecklist: list[ChecklistItem]
     safeActionGuidance: SafeActionGuidance
+    isDifficultCase: bool = Field(
+        default=False,
+        description="증상이 복합적이거나 사진 판별이 어려워 3차 답변 후에도 예외적 4차 확인 질문이 필요한 경우만 true",
+    )
+    difficultCaseReason: str = Field(
+        default="",
+        description="isDifficultCase가 true인 경우 그 사유를 한 문장으로 설명",
+    )
 
 
 def resolve_candidate_path(relative_candidates: list[str]) -> Path | None:
@@ -163,8 +173,8 @@ def prepare_image_bytes(raw_bytes: bytes, max_side: int = 1280) -> tuple[bytes, 
         return buf.getvalue(), "image/jpeg"
 
 
-DEFAULT_PRIMARY_MODEL = "gemini-4-hydrogen"
-DEFAULT_FALLBACK_MODELS = ["gemini-3.1-flash-lite", "gemini-4-argon"]
+DEFAULT_PRIMARY_MODEL = "gemini-4-neon"
+DEFAULT_FALLBACK_MODELS = ["gemini-4-hydrogen", "gemini-3.1-flash-lite"]
 
 
 def build_model_chain() -> list[str]:
@@ -236,10 +246,30 @@ def call_gemini_scout(
             role_label = "현장작업자" if msg["role"] == "user" else "예찰어시스턴트"
             context_lines.append(f"{role_label}: {msg['text']}")
 
+    follow_up_round = sum(1 for msg in history if msg.get("role") == "user")
+
     if symptom_text.strip():
         if history:
+            if follow_up_round >= 4:
+                round_instruction = (
+                    "현재 4차 추가 답변까지 모두 완료되었습니다. "
+                    "더 이상 followUpQuestions를 생성하지 말고 반드시 빈 배열([])로 둔 채 stage='refined_guidance'로 최종 후보 우선순위 요약과 현장 점검 체크리스트만 출력하세요."
+                )
+            elif follow_up_round == 3:
+                round_instruction = (
+                    "현재 3차 추가 답변입니다. 원칙적으로 더 이상 질문을 생성하지 말고 followUpQuestions를 빈 배열([])로 두고 stage='refined_guidance'로 최종 우선순위 요약과 현장 점검 체크리스트만 출력하세요. "
+                    "단, 증상이 매우 복합적이거나 사진만으로 분별이 극도로 어려운 병증인 경우에만 예외적으로 isDifficultCase=true, difficultCaseReason 작성 후 4차 질문 1개만 허용합니다."
+                )
+            elif follow_up_round == 2:
+                round_instruction = (
+                    "현재 2차 추가 답변입니다. 후보군이 충분히 좁혀졌다면 followUpQuestions=[]로 마무리하고, 꼭 필요한 마지막 3차 단서가 있을 때만 질문 1~2개를 제시하세요."
+                )
+            else:
+                round_instruction = (
+                    "위 1차 추가 단서를 반영해 후보군 우선순위를 재조정하고, 아직 구분이 필요하면 2차 핵심 질문 1~2개를, 이미 충분히 좁혀졌다면 followUpQuestions=[]로 최종 요약과 현장 점검 체크리스트를 출력하세요."
+                )
             context_lines.append(
-                f"[추가 단서 및 현장 답변]\n{symptom_text.strip()}\n\n위 추가 단서를 반영해 후보군 우선순위를 재조정하고, 현장 점검 체크포인트와 안전한 조치 방향을 갱신해 주세요."
+                f"[추가 단서 및 현장 답변 ({follow_up_round}차)]\n{symptom_text.strip()}\n\n{round_instruction}"
             )
         else:
             context_lines.append(
@@ -272,11 +302,24 @@ def call_gemini_scout(
                 if not raw_text:
                     raise RuntimeError("빈 응답 수신")
                 parsed = json.loads(raw_text)
+
+                if follow_up_round >= 4:
+                    parsed["followUpQuestions"] = []
+                    parsed["stage"] = "refined_guidance"
+                elif follow_up_round == 3:
+                    if parsed.get("isDifficultCase") and parsed.get("followUpQuestions"):
+                        parsed["followUpQuestions"] = parsed["followUpQuestions"][:1]
+                        parsed["stage"] = "follow_up"
+                    else:
+                        parsed["followUpQuestions"] = []
+                        parsed["stage"] = "refined_guidance"
+
                 meta = {
                     "model_used": model_name,
                     "primary_model": primary_model,
                     "fallback_used": model_idx > 0,
                     "retried": total_retries > 0,
+                    "follow_up_round": follow_up_round,
                     "attempt_notes": attempt_notes,
                 }
                 return parsed, meta
@@ -462,59 +505,70 @@ def render_scouting_workspace() -> None:
                     st.divider()
 
                 questions = result.get("followUpQuestions", [])
-                selected_answers: list[str] = []
-                for q_idx, q in enumerate(questions):
-                    q_key = f"q_pick_{len(st.session_state['history'])}_{q.get('id', q_idx)}"
-                    st.markdown(f"**Q{q_idx + 1}. {q['question']}**")
-                    picked = st.multiselect(
-                        "해당되는 단서를 선택하세요",
-                        options=q.get("options", []),
-                        key=q_key,
-                        label_visibility="collapsed",
-                        placeholder="보기에서 1개 이상 선택",
+                answered_rounds = sum(1 for turn in st.session_state["history"] if turn.get("role") == "user") - 1
+
+                if questions:
+                    if answered_rounds >= 3 and result.get("isDifficultCase"):
+                        reason_text = result.get("difficultCaseReason") or "복합 증상 또는 사진 판별 난이도가 높아 예외적으로 4차 확인 질문을 생성했습니다."
+                        st.info(f"예외 4차 확인 질문: {reason_text}")
+
+                    selected_answers: list[str] = []
+                    for q_idx, q in enumerate(questions):
+                        q_key = f"q_pick_{len(st.session_state['history'])}_{q.get('id', q_idx)}"
+                        st.markdown(f"**Q{q_idx + 1}. {q['question']}**")
+                        picked = st.multiselect(
+                            "해당되는 단서를 선택하세요",
+                            options=q.get("options", []),
+                            key=q_key,
+                            label_visibility="collapsed",
+                            placeholder="보기에서 1개 이상 선택",
+                        )
+                        if picked:
+                            selected_answers.append(f"{q['question']} → {', '.join(picked)}")
+
+                    extra_note = st.text_input(
+                        "추가 관찰 메모 (선택)",
+                        key=f"extra_note_{len(st.session_state['history'])}",
+                        placeholder="예: 야간 습도 90% 이상 지속, 옆줄에도 2주 발견",
                     )
-                    if picked:
-                        selected_answers.append(f"{q['question']} → {', '.join(picked)}")
+                    if extra_note.strip():
+                        selected_answers.append(f"추가 현장 메모: {extra_note.strip()}")
 
-                extra_note = st.text_input(
-                    "추가 관찰 메모 (선택)",
-                    key=f"extra_note_{len(st.session_state['history'])}",
-                    placeholder="예: 야간 습도 90% 이상 지속, 옆줄에도 2주 발견",
-                )
-                if extra_note.strip():
-                    selected_answers.append(f"추가 현장 메모: {extra_note.strip()}")
-
-                if st.button(
-                    "선택한 단서로 후보 우선순위 좁히기",
-                    type="primary",
-                    disabled=len(selected_answers) == 0,
-                    use_container_width=True,
-                ):
-                    combined_answer = "\n".join(selected_answers)
-                    st.session_state["error_msg"] = None
-                    with st.spinner("추가 단서를 반영해 후보 순위를 조정하고 있습니다... (일시 혼잡 시 자동 재시도·전환)"):
-                        try:
-                            parsed, meta = call_gemini_scout(
-                                crop=st.session_state["crop"],
-                                zone_note=st.session_state["zone_note"],
-                                symptom_text=combined_answer,
-                                image_bytes=st.session_state["image_bytes"],
-                                image_mime=st.session_state["image_mime"],
-                                history=st.session_state["history"],
-                            )
-                            now_str = datetime.now().strftime("%H:%M")
-                            st.session_state["history"].extend(
-                                [
-                                    {"role": "user", "text": combined_answer, "time": now_str},
-                                    {"role": "assistant", "text": parsed["assistantMessage"], "time": now_str},
-                                ]
-                            )
-                            st.session_state["result"] = parsed
-                            st.session_state["response_meta"] = meta
-                            st.session_state["checklist_state"] = {}
-                        except Exception as exc:
-                            st.session_state["error_msg"] = str(exc)
-                    st.rerun()
+                    if st.button(
+                        "선택한 단서로 후보 우선순위 좁히기",
+                        type="primary",
+                        disabled=len(selected_answers) == 0,
+                        use_container_width=True,
+                    ):
+                        combined_answer = "\n".join(selected_answers)
+                        st.session_state["error_msg"] = None
+                        with st.spinner("추가 단서를 반영해 후보 순위를 조정하고 있습니다... (일시 혼잡 시 자동 재시도·전환)"):
+                            try:
+                                parsed, meta = call_gemini_scout(
+                                    crop=st.session_state["crop"],
+                                    zone_note=st.session_state["zone_note"],
+                                    symptom_text=combined_answer,
+                                    image_bytes=st.session_state["image_bytes"],
+                                    image_mime=st.session_state["image_mime"],
+                                    history=st.session_state["history"],
+                                )
+                                now_str = datetime.now().strftime("%H:%M")
+                                st.session_state["history"].extend(
+                                    [
+                                        {"role": "user", "text": combined_answer, "time": now_str},
+                                        {"role": "assistant", "text": parsed["assistantMessage"], "time": now_str},
+                                    ]
+                                )
+                                st.session_state["result"] = parsed
+                                st.session_state["response_meta"] = meta
+                                st.session_state["checklist_state"] = {}
+                            except Exception as exc:
+                                st.session_state["error_msg"] = str(exc)
+                        st.rerun()
+                else:
+                    st.success(
+                        "추가 단서 확인이 완료되었습니다. 오른쪽 **유력 의심 후보군**과 **현장 점검 체크리스트**를 확인해 주세요."
+                    )
 
     with col_right:
         if st.session_state["error_msg"]:
@@ -564,7 +618,12 @@ def render_scouting_workspace() -> None:
                 )
 
             with st.container(border=True):
-                st.markdown(f"### 유력 의심 후보군 · `{stage_map.get(result.get('stage', ''), '예찰 분석')}`")
+                final_badge = (
+                    "최종 우선순위 요약"
+                    if not result.get("followUpQuestions")
+                    else stage_map.get(result.get("stage", ""), "예찰 분석")
+                )
+                st.markdown(f"### 유력 의심 후보군 · `{final_badge}`")
                 if meta.get("model_used"):
                     st.caption(f"응답 모델: {meta['model_used']}")
                 st.write(result["assistantMessage"])

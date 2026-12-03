@@ -43,6 +43,15 @@ export interface SafeActionGuidance {
   growerVerificationRequired: string;
 }
 
+export interface ResponseMeta {
+  modelUsed: string;
+  primaryModel: string;
+  fallbackUsed: boolean;
+  retried: boolean;
+  followUpRound: number;
+  attemptNotes: string[];
+}
+
 export interface ScoutResponse {
   stage: ScoutStage;
   assistantMessage: string;
@@ -51,6 +60,9 @@ export interface ScoutResponse {
   followUpQuestions: FollowUpQuestion[];
   fieldChecklist: ChecklistItem[];
   safeActionGuidance: SafeActionGuidance;
+  isDifficultCase?: boolean;
+  difficultCaseReason?: string;
+  responseMeta?: ResponseMeta;
 }
 
 export interface TurnMessage {

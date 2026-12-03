@@ -144,14 +144,16 @@ export default function App() {
 
   const stageLabel = !result
     ? "대기 중"
-    : result.stage === "initial_triage"
-      ? "2단계 단서 질문"
-      : result.stage === "follow_up"
-        ? "추가 확인"
-        : "3단계 우선순위 반영";
+    : result.followUpQuestions.length === 0
+      ? "최종 요약 완료"
+      : result.stage === "initial_triage"
+        ? "2단계 단서 질문"
+        : result.stage === "follow_up"
+          ? "추가 확인"
+          : "3단계 우선순위 반영";
 
   return (
-    <div id="top" className="min-h-screen flex flex-col bg-[#F6F7F4] text-[#17211C]">
+    <div id="top" className="min-h-screen flex flex-col bg-white text-[#0F172A]">
       <TopBar
         onReset={handleReset}
         hasActiveSession={Boolean(result || previewUrl || symptomText.trim() || history.length > 0)}
@@ -184,6 +186,8 @@ export default function App() {
                 onSubmitAnswers={handleSubmitFollowUp}
                 isLoading={isLoading}
                 stageLabel={stageLabel}
+                isDifficultCase={result.isDifficultCase}
+                difficultCaseReason={result.difficultCaseReason}
               />
             )}
           </div>
@@ -200,8 +204,8 @@ export default function App() {
         </div>
       </main>
 
-      <footer className="border-t border-[#DCE2DA] bg-white/70">
-        <div className="mx-auto flex max-w-7xl flex-col gap-1 px-4 py-4 text-xs text-[#526058] sm:flex-row sm:items-center sm:justify-between sm:px-6 lg:px-8">
+      <footer className="border-t border-[#D8E2EE] bg-[#F8FAFC]">
+        <div className="mx-auto flex max-w-7xl flex-col gap-1 px-4 py-4 text-xs text-[#475569] sm:flex-row sm:items-center sm:justify-between sm:px-6 lg:px-8">
           <span>
             본 도구는 1차 선별 및 현장 확인 포인트 안내용이며, 확진 진단을 대체하지 않습니다.
           </span>

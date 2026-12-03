@@ -1,6 +1,5 @@
 import "dotenv/config";
 import express from "express";
-import fs from "fs";
 import path from "path";
 import { fileURLToPath } from "url";
 import { GoogleGenAI, Type } from "@google/genai";
@@ -9,6 +8,8 @@ const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
 const PORT = 3000;
+const DEFAULT_PRIMARY_MODEL = "gemini-4-neon";
+const DEFAULT_FALLBACK_MODELS = ["gemini-4-hydrogen", "gemini-3.1-flash-lite"];
 
 interface TurnMessage {
   role: "user" | "assistant";
@@ -40,9 +41,9 @@ const SYSTEM_INSTRUCTION = `당신은 스마트팜 온실(토마토 등 시설�
 
 - 2~3단계 (사용자가 추가 단서 선택지나 현장 설명으로 답변한 멀티턴 시, stage = "refined_guidance" 또는 추가 단서 필요 시 "follow_up"):
   * 기존 사진 관찰과 사용자의 추가 답변을 결합하여 유력 후보 순서를 갱신하고 reasoning을 업데이트하세요.
-  * 현장에서 바로 확인해야 할 체크포인트(인접 주·다른 엽위 표본 확인, 야간 결로·VPD·급액/EC 이력 점검 등)를 구체적으로 정리하세요.
-  * 안전 조치(즉시 가능한 예찰·표시·환기/결로 점검)와 재배사 승인 필요 조치(약제 살포·격리·환경제어 설정 변경)를 분리해 안내하세요.
-  * 충분히 좁혀졌다면 followUpQuestions는 빈 배열([]) 또는 마지막 확인 1개만 남기세요.
+  * 추가 질문은 최대 2~3차까지만 진행합니다. 3차 추가 답변을 받은 뒤에는 더 이상 질문을 생성하지 말고(followUpQuestions = []) stage = "refined_guidance"로 최종 우선순위 요약과 현장 점검 체크리스트만 출력하세요.
+  * 단, 사진이 불명확하거나 증상이 복합적·비정형이어서 분석하기 어려운 병증일 경우에만 예외적으로 isDifficultCase = true로 표시하고 4차 추가 질문 1개를 허용합니다. 4차 답변 이후에는 무조건 질문을 끝내고 최종 요약만 출력하세요.
+  * 현장에서 바로 확인해야 할 체크포인트(인접 주·다른 엽위 표본 확인, 야간 결로·VPD·급액/EC 이력 점검 등)와 안전 조치(즉시 확인 vs 재배사 승인 필요)를 구분해 정리하세요.
 
 [응답 형식]
 반드시 지정된 JSON 스키마로만 응답하세요. category 값은 반드시 다음 4개 중 하나여야 합니다:
@@ -136,6 +137,14 @@ const SCOUT_RESPONSE_SCHEMA = {
       },
       required: ["immediateSafeSteps", "growerVerificationRequired"],
     },
+    isDifficultCase: {
+      type: Type.BOOLEAN,
+      description: "증상이 복합적이거나 사진 판별이 어려워 3차 답변 후에도 예외적 4차 확인 질문이 필요한 경우만 true",
+    },
+    difficultCaseReason: {
+      type: Type.STRING,
+      description: "isDifficultCase가 true인 경우 그 사유를 한 문장으로 설명",
+    },
   },
   required: [
     "stage",
@@ -147,6 +156,56 @@ const SCOUT_RESPONSE_SCHEMA = {
     "safeActionGuidance",
   ],
 };
+
+function buildModelChain(): string[] {
+  const primary = (process.env.GEMINI_MODEL || DEFAULT_PRIMARY_MODEL).trim() || DEFAULT_PRIMARY_MODEL;
+  const rawFallbacks = (process.env.GEMINI_FALLBACK_MODELS || "").trim();
+  const fallbacks = rawFallbacks
+    ? rawFallbacks.split(",").map((m) => m.trim()).filter(Boolean)
+    : DEFAULT_FALLBACK_MODELS;
+
+  const chain: string[] = [];
+  for (const m of [primary, ...fallbacks]) {
+    if (m && !chain.includes(m)) {
+      chain.push(m);
+    }
+  }
+  return chain;
+}
+
+function classifyGeminiError(err: unknown): {
+  reason: string;
+  shouldRetry: boolean;
+  canFallback: boolean;
+  statusCode: number;
+} {
+  const msg = err instanceof Error ? err.message : String(err);
+  const low = msg.toLowerCase();
+
+  if (low.includes("api_key_invalid") || low.includes("api key not valid")) {
+    return { reason: "API 키가 유효하지 않음(400)", shouldRetry: false, canFallback: false, statusCode: 400 };
+  }
+  if (low.includes("permission_denied") || low.includes("403")) {
+    return { reason: "API 키 권한 오류 또는 모델 접근 제한(403)", shouldRetry: false, canFallback: true, statusCode: 403 };
+  }
+  if (low.includes("503") || low.includes("unavailable") || low.includes("high demand") || low.includes("overloaded")) {
+    return { reason: "서버 일시 혼잡·수요 급증(503)", shouldRetry: true, canFallback: true, statusCode: 503 };
+  }
+  if (low.includes("429") || low.includes("resource_exhausted") || low.includes("quota")) {
+    return { reason: "요청 한도 초과(429)", shouldRetry: true, canFallback: true, statusCode: 429 };
+  }
+  if (low.includes("404") || low.includes("not_found")) {
+    return { reason: "모델을 찾을 수 없음(404)", shouldRetry: false, canFallback: true, statusCode: 404 };
+  }
+  if (low.includes("500") || low.includes("502") || low.includes("504") || low.includes("timeout")) {
+    return { reason: "일시적 서버·네트워크 오류", shouldRetry: true, canFallback: true, statusCode: 502 };
+  }
+  return { reason: `응답 오류(${msg.slice(0, 80)})`, shouldRetry: true, canFallback: true, statusCode: 500 };
+}
+
+function sleep(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
 
 function getAiClient(): GoogleGenAI {
   const apiKey = process.env.GEMINI_API_KEY;
@@ -188,6 +247,8 @@ async function startServer() {
       }
 
       const ai = getAiClient();
+      const modelChain = buildModelChain();
+      const primaryModel = modelChain[0];
 
       const parts: Array<{ text: string } | { inlineData: { mimeType: string; data: string } }> = [];
 
@@ -213,12 +274,28 @@ async function startServer() {
         }
       }
 
+      const followUpRound = history.filter((msg) => msg.role === "user").length;
+
       if (symptomText) {
-        contextLines.push(
-          history.length > 0
-            ? `[추가 단서 및 현장 답변]\n${symptomText}\n\n위 추가 단서를 반영하여 후보군 우선순위를 재조정하고, 현장 점검 체크포인트와 안전한 조치 방향을 갱신해 주세요.`
-            : `[초기 증상 메모]\n${symptomText || "(사진 기반 1차 예찰 요청)"}\n\n1단계(사진/증상 1차 판단)와 2단계(핵심 단서 1~2개 질문 및 선택지)를 생성해 주세요.`
-        );
+        if (history.length > 0) {
+          let roundInstruction =
+            "위 1차 추가 단서를 반영해 후보군 우선순위를 재조정하고, 아직 구분이 필요하면 2차 핵심 질문 1~2개를, 이미 충분히 좁혀졌다면 followUpQuestions=[]로 최종 요약과 현장 점검 체크리스트를 출력하세요.";
+          if (followUpRound >= 4) {
+            roundInstruction =
+              "현재 4차 추가 답변까지 모두 완료되었습니다. 더 이상 followUpQuestions를 생성하지 말고 반드시 빈 배열([])로 둔 채 stage='refined_guidance'로 최종 후보 우선순위 요약과 현장 점검 체크리스트만 출력하세요.";
+          } else if (followUpRound === 3) {
+            roundInstruction =
+              "현재 3차 추가 답변입니다. 원칙적으로 더 이상 질문을 생성하지 말고 followUpQuestions를 빈 배열([])로 두고 stage='refined_guidance'로 최종 우선순위 요약과 현장 점검 체크리스트만 출력하세요. 단, 증상이 매우 복합적이거나 사진만으로 분별이 극도로 어려운 병증인 경우에만 예외적으로 isDifficultCase=true, difficultCaseReason 작성 후 4차 질문 1개만 허용합니다.";
+          } else if (followUpRound === 2) {
+            roundInstruction =
+              "현재 2차 추가 답변입니다. 후보군이 충분히 좁혀졌다면 followUpQuestions=[]로 마무리하고, 꼭 필요한 마지막 3차 단서가 있을 때만 질문 1~2개를 제시하세요.";
+          }
+          contextLines.push(`[추가 단서 및 현장 답변 (${followUpRound}차)]\n${symptomText}\n\n${roundInstruction}`);
+        } else {
+          contextLines.push(
+            `[초기 증상 메모]\n${symptomText}\n\n1단계(사진/증상 1차 판단)와 2단계(핵심 단서 1~2개 질문 및 선택지)를 생성해 주세요.`
+          );
+        }
       } else {
         contextLines.push(
           "첨부된 근접 사진을 바탕으로 1단계(시각 관찰 요약 및 1차 의심 후보 2~3개)와 2단계(후보를 좁히기 위한 짧은 핵심 질문 1~2개와 모바일용 선택지)를 생성해 주세요."
@@ -227,35 +304,85 @@ async function startServer() {
 
       parts.push({ text: contextLines.join("\n") });
 
-      const response = await ai.models.generateContent({
-        model: "gemini-4-hydrogen",
-        contents: { parts },
-        config: {
-          systemInstruction: SYSTEM_INSTRUCTION,
-          responseMimeType: "application/json",
-          responseSchema: SCOUT_RESPONSE_SCHEMA,
-        },
-      });
+      const attemptNotes: string[] = [];
+      let totalRetries = 0;
+      const maxAttemptsPerModel = 2;
 
-      const rawText = (response.text ?? "").trim();
-      if (!rawText) {
-        return res.status(502).json({
-          error: "모델로부터 응답을 받지 못했습니다. 잠시 후 다시 시도해 주세요.",
-        });
+      for (let modelIdx = 0; modelIdx < modelChain.length; modelIdx++) {
+        const modelName = modelChain[modelIdx];
+        for (let attempt = 1; attempt <= maxAttemptsPerModel; attempt++) {
+          try {
+            const response = await ai.models.generateContent({
+              model: modelName,
+              contents: { parts },
+              config: {
+                systemInstruction: SYSTEM_INSTRUCTION,
+                responseMimeType: "application/json",
+                responseSchema: SCOUT_RESPONSE_SCHEMA,
+              },
+            });
+
+            const rawText = (response.text ?? "").trim();
+            if (!rawText) {
+              throw new Error("빈 응답 수신");
+            }
+
+            const parsed = JSON.parse(rawText);
+
+            if (followUpRound >= 4) {
+              parsed.followUpQuestions = [];
+              parsed.stage = "refined_guidance";
+            } else if (followUpRound === 3) {
+              if (parsed.isDifficultCase && Array.isArray(parsed.followUpQuestions) && parsed.followUpQuestions.length > 0) {
+                parsed.followUpQuestions = parsed.followUpQuestions.slice(0, 1);
+                parsed.stage = "follow_up";
+              } else {
+                parsed.followUpQuestions = [];
+                parsed.stage = "refined_guidance";
+              }
+            }
+
+            parsed.responseMeta = {
+              modelUsed: modelName,
+              primaryModel,
+              fallbackUsed: modelIdx > 0,
+              retried: totalRetries > 0,
+              followUpRound,
+              attemptNotes,
+            };
+
+            return res.json(parsed);
+          } catch (err: unknown) {
+            const { reason, shouldRetry, canFallback, statusCode } = classifyGeminiError(err);
+            attemptNotes.push(`${modelName} (${attempt}차): ${reason}`);
+
+            if (!shouldRetry && !canFallback) {
+              return res.status(statusCode).json({
+                error: `Gemini API 인증 오류가 발생했습니다: ${reason}. Settings > Secrets의 GEMINI_API_KEY를 확인해 주세요.`,
+              });
+            }
+
+            if (shouldRetry && attempt < maxAttemptsPerModel) {
+              totalRetries++;
+              await sleep(1500);
+              continue;
+            }
+
+            if (canFallback && modelIdx < modelChain.length - 1) {
+              await sleep(500);
+              break;
+            }
+          }
+        }
       }
 
-      const parsed = JSON.parse(rawText);
-      return res.json(parsed);
+      return res.status(503).json({
+        error: `현재 Gemini 모델 응답이 지연되거나 일시적으로 혼잡합니다. 잠시 후 다시 시도해 주세요. (${attemptNotes.join(" · ")})`,
+      });
     } catch (err: unknown) {
       console.error("Scout analyze error:", err);
       const message = err instanceof Error ? err.message : "예찰 분석 요청 처리 중 오류가 발생했습니다.";
-      const status =
-        message.includes("API_KEY") || message.includes("PERMISSION_DENIED")
-          ? 403
-          : message.includes("RESOURCE_EXHAUSTED")
-            ? 429
-            : 500;
-      return res.status(status).json({ error: message });
+      return res.status(500).json({ error: message });
     }
   });
 
