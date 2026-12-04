@@ -1,4 +1,4 @@
-export type ScoutStage = "initial_triage" | "follow_up" | "refined_guidance";
+export type ScoutStage = "initial_hypotheses" | "intermediate_reasoning" | "final_report";
 
 export type CandidateCategory =
   | "생리장해"
@@ -8,12 +8,30 @@ export type CandidateCategory =
 
 export type CandidateLikelihood = "유력" | "가능성 있음" | "낮음";
 
+export interface InitialSnapshotItem {
+  rank: number;
+  name: string;
+  probability: number;
+  keyDistinguisher: string;
+}
+
+export interface IntermediateSummary {
+  excludedOrLowered: string;
+  topTwoComparison: string;
+  decisiveClueFound: boolean;
+}
+
 export interface CandidateItem {
   rank: number;
   name: string;
   category: CandidateCategory | string;
   likelihood: CandidateLikelihood | string;
+  probability: number;
+  initialRank: number;
+  initialProbability: number;
+  rankChange: string;
   reasoning: string;
+  stepReasoningSummary: string;
   keyDistinguisher: string;
 }
 
@@ -48,7 +66,7 @@ export interface ResponseMeta {
   primaryModel: string;
   fallbackUsed: boolean;
   retried: boolean;
-  followUpRound: number;
+  step: number;
   attemptNotes: string[];
 }
 
@@ -56,12 +74,11 @@ export interface ScoutResponse {
   stage: ScoutStage;
   assistantMessage: string;
   visualSummary: VisualSummary;
+  intermediateSummary?: IntermediateSummary | null;
   candidates: CandidateItem[];
   followUpQuestions: FollowUpQuestion[];
   fieldChecklist: ChecklistItem[];
   safeActionGuidance: SafeActionGuidance;
-  isDifficultCase?: boolean;
-  difficultCaseReason?: string;
   responseMeta?: ResponseMeta;
 }
 

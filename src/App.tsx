@@ -3,7 +3,7 @@ import { DiagnosticSummaryPanel } from "./components/DiagnosticSummaryPanel";
 import { FollowUpCluePanel } from "./components/FollowUpCluePanel";
 import { PhotoCapturePanel } from "./components/PhotoCapturePanel";
 import { TopBar } from "./components/TopBar";
-import type { SamplePreset, ScoutResponse, TurnMessage } from "./types/scout";
+import type { InitialSnapshotItem, SamplePreset, ScoutResponse, TurnMessage } from "./types/scout";
 
 function formatNowTime(): string {
   const now = new Date();
@@ -39,6 +39,7 @@ export default function App() {
   const [previewUrl, setPreviewUrl] = useState<string | null>(null);
 
   const [history, setHistory] = useState<TurnMessage[]>([]);
+  const [initialSnapshot, setInitialSnapshot] = useState<InitialSnapshotItem[] | null>(null);
   const [result, setResult] = useState<ScoutResponse | null>(null);
   const [analysisVersion, setAnalysisVersion] = useState<number>(0);
   const [isLoading, setIsLoading] = useState<boolean>(false);
@@ -76,7 +77,8 @@ export default function App() {
     nextInputText: string,
     currentHistory: TurnMessage[],
     activeImageBase64: string | null,
-    activeMimeType: string
+    activeMimeType: string,
+    activeSnapshot: InitialSnapshotItem[] | null
   ) => {
     setIsLoading(true);
     setError(null);
@@ -95,6 +97,7 @@ export default function App() {
             role: item.role,
             text: item.text,
           })),
+          initialSnapshot: activeSnapshot ?? undefined,
         }),
       });
 
@@ -106,6 +109,17 @@ export default function App() {
       const parsed = payload as ScoutResponse;
       const userTurnText =
         nextInputText.trim() || (activeImageBase64 ? "근접 사진 1차 예찰 요청" : "증상 분석 요청");
+
+      if (currentHistory.length === 0) {
+        setInitialSnapshot(
+          parsed.candidates.map((c) => ({
+            rank: c.rank,
+            name: c.name,
+            probability: c.probability,
+            keyDistinguisher: c.keyDistinguisher,
+          }))
+        );
+      }
 
       setHistory([
         ...currentHistory,
@@ -123,11 +137,12 @@ export default function App() {
 
   const handleSubmitInitial = () => {
     if (!imageBase64 && !symptomText.trim()) return;
-    void runAnalysis(symptomText, [], imageBase64, imageMimeType);
+    setInitialSnapshot(null);
+    void runAnalysis(symptomText, [], imageBase64, imageMimeType, null);
   };
 
   const handleSubmitFollowUp = (formattedAnswer: string) => {
-    void runAnalysis(formattedAnswer, history, imageBase64, imageMimeType);
+    void runAnalysis(formattedAnswer, history, imageBase64, imageMimeType, initialSnapshot);
   };
 
   const handleReset = () => {
@@ -137,6 +152,7 @@ export default function App() {
     setImageMimeType("image/jpeg");
     setPreviewUrl(null);
     setHistory([]);
+    setInitialSnapshot(null);
     setResult(null);
     setError(null);
     setAnalysisVersion((v) => v + 1);
@@ -144,13 +160,11 @@ export default function App() {
 
   const stageLabel = !result
     ? "대기 중"
-    : result.followUpQuestions.length === 0
-      ? "최종 요약 완료"
-      : result.stage === "initial_triage"
-        ? "2단계 단서 질문"
-        : result.stage === "follow_up"
-          ? "추가 확인"
-          : "3단계 우선순위 반영";
+    : result.stage === "initial_hypotheses"
+      ? "1차 핵심 질문 (Q1·Q2)"
+      : result.stage === "intermediate_reasoning"
+        ? "2차 심화 질문 (Q3·Q4)"
+        : "추론 완료";
 
   return (
     <div id="top" className="min-h-screen flex flex-col bg-white text-[#0F172A]">
@@ -161,7 +175,7 @@ export default function App() {
 
       <main className="mx-auto w-full max-w-7xl flex-1 px-4 py-5 sm:px-6 sm:py-6 lg:px-8">
         <div className="grid grid-cols-1 gap-5 lg:grid-cols-12 lg:items-start">
-          {/* 왼쪽: 사진·증상 입력 및 멀티턴 추가 단서 질문 */}
+          {/* 왼쪽: 사진·증상 입력 및 2단계 멀티턴 추가 단서 질문 */}
           <div className="space-y-5 lg:col-span-5">
             <PhotoCapturePanel
               crop={crop}
@@ -181,18 +195,17 @@ export default function App() {
 
             {result && (
               <FollowUpCluePanel
+                stage={result.stage}
                 questions={result.followUpQuestions}
                 history={history}
                 onSubmitAnswers={handleSubmitFollowUp}
                 isLoading={isLoading}
                 stageLabel={stageLabel}
-                isDifficultCase={result.isDifficultCase}
-                difficultCaseReason={result.difficultCaseReason}
               />
             )}
           </div>
 
-          {/* 오른쪽: 유력 후보군, 시각 관찰 요약, 현장 점검 체크리스트 */}
+          {/* 오른쪽: 초기 가설 / 중간 추론 / 최종 순위 재정렬 리포트 */}
           <div className="lg:col-span-7">
             <DiagnosticSummaryPanel
               key={analysisVersion}

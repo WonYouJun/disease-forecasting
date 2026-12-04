@@ -46,10 +46,10 @@ export function DiagnosticSummaryPanel({
     return (
       <div className="rounded-xl border border-[#D8E2EE] bg-white p-6 sm:p-8">
         <p className="text-sm font-semibold text-[#0F172A]">
-          근접 사진과 증상 단서를 바탕으로 1차 선별을 진행하고 있습니다...
+          근접 사진과 증상 단서를 바탕으로 초기 의심 가설 3개를 설정하고 있습니다...
         </p>
         <p className="mt-1.5 text-xs text-[#475569]">
-          잎 끝 괴사, 병반·포자 유무, 과실·줄기 상태를 살피고 추가 질문을 준비 중입니다.
+          초기 가능성(%)과 미확인 결정적 단서, 1차 핵심 질문(Q1·Q2)을 준비 중입니다.
         </p>
         <div className="mt-5 space-y-3">
           <div className="h-16 rounded-lg bg-[#F4F7FB]" />
@@ -63,7 +63,6 @@ export function DiagnosticSummaryPanel({
   if (!result) {
     return (
       <div className="space-y-4">
-        {/* 초기 인사말 및 테스트 시작 안내 */}
         <section className="rounded-xl border border-[#D8E2EE] bg-white p-5 sm:p-6">
           <p className="text-xs font-semibold text-[#1E40AF]">
             스마트팜 온실 현장 예찰 어시스턴트
@@ -72,35 +71,34 @@ export function DiagnosticSummaryPanel({
             안녕하세요. 온실 작물 병해·생리장해 1차 선별을 도와드립니다.
           </h1>
           <p className="mt-2.5 text-sm leading-relaxed text-[#334155]">
-            확진 판정을 내리기보다, <strong>근접 사진 관찰</strong>과 <strong>1~2개의 짧은 추가 질문</strong>을 통해 유력 후보군을 좁히고 현장에서 바로 확인해야 할 체크포인트를 안내합니다.
+            확진 판정을 내리기보다, <strong>초기 가설 3개 설정</strong> → <strong>1차 문답(Q1·Q2) 중간 추론</strong> → <strong>2차 심화 문답(Q3·Q4) 최종 순위 재정렬</strong> 순서로 후보군을 좁혀 현장 점검 포인트를 안내합니다.
           </p>
 
           <div className="mt-5 grid gap-3 sm:grid-cols-3 border-t border-[#EBF0F6] pt-4">
             <div>
               <span className="text-xs font-mono tabular-nums font-semibold text-[#1E40AF]">01</span>
-              <h3 className="mt-1 text-sm font-bold text-[#0F172A]">사진 1차 관찰</h3>
+              <h3 className="mt-1 text-sm font-bold text-[#0F172A]">초기 가설 3개</h3>
               <p className="mt-1 text-xs leading-relaxed text-[#475569]">
-                잎 끝 괴사, 포자·균사, 과실 끝단, 잎 말림과 줄기 상태를 요약합니다.
+                초기 가능성(%)과 미확인 결정적 단서, Q1·Q2를 제시합니다.
               </p>
             </div>
             <div>
               <span className="text-xs font-mono tabular-nums font-semibold text-[#1E40AF]">02</span>
-              <h3 className="mt-1 text-sm font-bold text-[#0F172A]">핵심 단서 1~2문</h3>
+              <h3 className="mt-1 text-sm font-bold text-[#0F172A]">중간 추론·Q3·Q4</h3>
               <p className="mt-1 text-xs leading-relaxed text-[#475569]">
-                발생 엽위, 결로·VPD 변화 등 구분에 꼭 필요한 선택지만 묻습니다.
+                배제·하향 후보와 상위 2개 쟁점을 짚고 심화 질문을 만듭니다.
               </p>
             </div>
             <div>
               <span className="text-xs font-mono tabular-nums font-semibold text-[#1E40AF]">03</span>
-              <h3 className="mt-1 text-sm font-bold text-[#0F172A]">우선순위·점검표</h3>
+              <h3 className="mt-1 text-sm font-bold text-[#0F172A]">최종 순위·점검표</h3>
               <p className="mt-1 text-xs leading-relaxed text-[#475569]">
-                후보 순위를 갱신하고 현장 표본 점검과 안전 조치 기준을 정리합니다.
+                초기 대비 순위·% 변화와 1순위 중심 현장 점검표를 정리합니다.
               </p>
             </div>
           </div>
         </section>
 
-        {/* 시작 안내 */}
         <section className="rounded-xl border border-[#D8E2EE] bg-[#F4F7FB] p-5">
           <h2 className="text-sm font-bold text-[#0F172A]">테스트 시작 방법</h2>
           <ul className="mt-2.5 space-y-2 text-sm text-[#334155]">
@@ -114,13 +112,11 @@ export function DiagnosticSummaryPanel({
   }
 
   const stageTitle =
-    result.followUpQuestions.length === 0
-      ? "최종 우선순위 요약"
-      : result.stage === "initial_triage"
-        ? "1차 관찰 결과"
-        : result.stage === "follow_up"
-          ? "추가 단서 반영 중"
-          : "단서 반영 · 우선순위 조정";
+    result.stage === "initial_hypotheses"
+      ? "1단계 · 초기 의심 가설 3개"
+      : result.stage === "intermediate_reasoning"
+        ? "2단계 · 중간 추론 및 2차 심화"
+        : "3단계 · 최종 순위 재정렬 리포트";
 
   const visualRows = [
     { label: "잎 끝·가장자리 (팁번 등)", value: result.visualSummary.leafTipAndMargin },
@@ -131,6 +127,8 @@ export function DiagnosticSummaryPanel({
   ];
 
   const meta = result.responseMeta;
+  const inter = result.intermediateSummary;
+  const isInitial = result.stage === "initial_hypotheses";
 
   return (
     <div className="space-y-4">
@@ -147,13 +145,47 @@ export function DiagnosticSummaryPanel({
         </div>
       )}
 
-      {/* 유력 의심 후보군 */}
+      {/* 중간 추론 결과 / 단계별 경과 요약 */}
+      {inter && !isInitial && (
+        <section className="rounded-xl border border-[#D8E2EE] bg-[#F4F7FB] p-4 sm:p-5">
+          <div className="flex items-baseline justify-between gap-2 pb-2.5 border-b border-[#D8E2EE]">
+            <h2 className="text-base font-bold text-[#0F172A]">
+              {result.stage === "intermediate_reasoning"
+                ? "중간 추론 결과 (1차 답변 반영)"
+                : "단계별 추론 경과 요약"}
+            </h2>
+            {result.stage === "final_report" && inter.decisiveClueFound && (
+              <span className="text-xs font-semibold text-[#1E40AF]">
+                1차 단서 90%+ 확인 · 즉시 최종 전환
+              </span>
+            )}
+          </div>
+          <div className="mt-3 grid gap-3 sm:grid-cols-2">
+            <div className="rounded-lg border border-[#D8E2EE] bg-white p-3">
+              <p className="text-xs font-semibold text-[#475569]">배제·하향 조정 후보</p>
+              <p className="mt-1 text-sm leading-relaxed text-[#1E293B]">
+                {inter.excludedOrLowered}
+              </p>
+            </div>
+            <div className="rounded-lg border border-[#D8E2EE] bg-white p-3">
+              <p className="text-xs font-semibold text-[#1E40AF]">상위 2개 후보 비교 · 유력 사유</p>
+              <p className="mt-1 text-sm leading-relaxed text-[#1E293B]">
+                {inter.topTwoComparison}
+              </p>
+            </div>
+          </div>
+        </section>
+      )}
+
+      {/* 유력 의심 후보군 (초기 가설 / 재순위화) */}
       <section
         id="candidates-panel"
         className="rounded-xl border border-[#D8E2EE] bg-white p-4 sm:p-5"
       >
         <div className="flex items-baseline justify-between gap-2 pb-3 border-b border-[#EBF0F6]">
-          <h2 className="text-base font-bold text-[#0F172A]">유력 의심 후보군</h2>
+          <h2 className="text-base font-bold text-[#0F172A]">
+            {isInitial ? "검증할 초기 의심 가설 3개" : "유력 의심 후보군"}
+          </h2>
           <div className="flex items-center gap-2 text-xs font-mono tabular-nums">
             {meta?.modelUsed && (
               <>
@@ -175,23 +207,45 @@ export function DiagnosticSummaryPanel({
               <div className="flex flex-wrap items-baseline justify-between gap-2">
                 <h3 className="text-sm font-bold text-[#0F172A]">
                   <span className="font-mono tabular-nums text-[#1E40AF] mr-1.5">
-                    {candidate.rank}순위.
+                    {isInitial ? `가설 ${candidate.rank}.` : `${candidate.rank}순위.`}
                   </span>
                   {candidate.name}
                 </h3>
-                <div className="flex items-center gap-1.5 text-xs">
+                <div className="flex flex-wrap items-center gap-1.5 text-xs">
                   <span className="text-[#475569]">{candidate.category}</span>
+                  <span aria-hidden="true" className="text-[#94A3B8]">·</span>
+                  {isInitial ? (
+                    <span className="font-mono tabular-nums font-semibold text-[#1E40AF]">
+                      초기 {candidate.probability}%
+                    </span>
+                  ) : (
+                    <span className="font-mono tabular-nums font-semibold text-[#1E40AF]">
+                      {candidate.initialProbability}% → {candidate.probability}%
+                      {candidate.rankChange ? ` (${candidate.rankChange})` : ""}
+                    </span>
+                  )}
                   <span aria-hidden="true" className="text-[#94A3B8]">·</span>
                   <span className={`font-semibold ${getLikelihoodTone(candidate.likelihood)}`}>
                     {candidate.likelihood}
                   </span>
                 </div>
               </div>
+
               <p className="mt-1.5 text-sm leading-relaxed text-[#334155]">
                 {candidate.reasoning}
               </p>
+
+              {!isInitial && candidate.stepReasoningSummary && (
+                <p className="mt-1.5 text-xs leading-relaxed text-[#1E293B] bg-[#F8FAFC] rounded-md px-2.5 py-1.5 border border-[#EBF0F6]">
+                  <strong className="font-semibold text-[#1E40AF]">단계별 추론:</strong>{" "}
+                  {candidate.stepReasoningSummary}
+                </p>
+              )}
+
               <p className="mt-1.5 text-xs leading-relaxed text-[#475569]">
-                <strong className="font-semibold text-[#1E293B]">구분 포인트:</strong>{" "}
+                <strong className="font-semibold text-[#1E293B]">
+                  {isInitial ? "미확인 결정적 단서:" : "구분 포인트:"}
+                </strong>{" "}
                 {candidate.keyDistinguisher}
               </p>
             </div>
@@ -234,7 +288,11 @@ export function DiagnosticSummaryPanel({
         <div className="flex items-center justify-between gap-2 pb-3 border-b border-[#EBF0F6]">
           <div className="flex items-center gap-2">
             <ClipboardList className="h-4 w-4 text-[#1E40AF]" aria-hidden="true" />
-            <h2 className="text-base font-bold text-[#0F172A]">현장 점검 체크리스트</h2>
+            <h2 className="text-base font-bold text-[#0F172A]">
+              {result.stage === "final_report"
+                ? "현장 점검 체크리스트 (1순위 중심 최종 점검)"
+                : "현장 점검 체크리스트"}
+            </h2>
           </div>
           <span className="text-xs font-mono tabular-nums text-[#475569]">
             {Object.values(checkedItems).filter(Boolean).length}/{result.fieldChecklist.length} 확인
@@ -273,7 +331,6 @@ export function DiagnosticSummaryPanel({
           })}
         </ul>
 
-        {/* 안전 및 운영 원칙 */}
         <div className="mt-4 border-t border-[#EBF0F6] pt-4 space-y-3">
           <div className="flex items-center gap-2">
             <ShieldCheck className="h-4 w-4 text-[#1E40AF]" aria-hidden="true" />

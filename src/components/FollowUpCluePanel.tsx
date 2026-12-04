@@ -1,25 +1,23 @@
 import { useState } from "react";
 import { ArrowRight, Check } from "lucide-react";
-import type { FollowUpQuestion, TurnMessage } from "../types/scout";
+import type { FollowUpQuestion, ScoutStage, TurnMessage } from "../types/scout";
 
 interface FollowUpCluePanelProps {
+  stage: ScoutStage;
   questions: FollowUpQuestion[];
   history: TurnMessage[];
   onSubmitAnswers: (formattedAnswer: string) => void;
   isLoading: boolean;
   stageLabel: string;
-  isDifficultCase?: boolean;
-  difficultCaseReason?: string;
 }
 
 export function FollowUpCluePanel({
+  stage,
   questions,
   history,
   onSubmitAnswers,
   isLoading,
   stageLabel,
-  isDifficultCase,
-  difficultCaseReason,
 }: FollowUpCluePanelProps) {
   const [selectedByQ, setSelectedByQ] = useState<Record<string, string[]>>({});
   const [extraNote, setExtraNote] = useState("");
@@ -35,12 +33,13 @@ export function FollowUpCluePanel({
 
   const handleSubmit = () => {
     const answerParts: string[] = [];
-    for (const q of questions) {
-      const picked = selectedByQ[q.id] || [];
+    questions.forEach((q, idx) => {
+      const qLabel = q.id || `Q${idx + 1}`;
+      const picked = selectedByQ[qLabel] || [];
       if (picked.length > 0) {
-        answerParts.push(`${q.question} → ${picked.join(", ")}`);
+        answerParts.push(`[${qLabel}] ${q.question} → ${picked.join(", ")}`);
       }
-    }
+    });
     if (extraNote.trim()) {
       answerParts.push(`추가 현장 메모: ${extraNote.trim()}`);
     }
@@ -52,7 +51,14 @@ export function FollowUpCluePanel({
 
   const hasSelection =
     Object.values(selectedByQ).some((arr) => arr.length > 0) || extraNote.trim().length > 0;
-  const answeredRounds = Math.max(0, history.filter((m) => m.role === "user").length - 1);
+
+  const submitLabel = isLoading
+    ? stage === "initial_hypotheses"
+      ? "중간 추론 및 2차 심화 질문 생성 중..."
+      : "최종 순위 재정렬 중..."
+    : stage === "initial_hypotheses"
+      ? "1차 답변 제출 · 중간 추론 보기"
+      : "2차 답변 제출 · 최종 순위 도출";
 
   return (
     <section
@@ -87,23 +93,17 @@ export function FollowUpCluePanel({
         </div>
       )}
 
-      {/* 1~2개 질문 및 클릭 가능한 선택지 */}
+      {/* Q1·Q2 또는 Q3·Q4 및 선택지 */}
       {questions.length > 0 ? (
         <div className="mt-4 space-y-4">
-          {answeredRounds >= 3 && isDifficultCase && (
-            <div className="rounded-lg border border-[#E5D5B5] bg-[#FDF8EE] px-3.5 py-2.5 text-xs text-[#78350F]">
-              <strong className="font-semibold">예외 4차 확인 질문:</strong>{" "}
-              {difficultCaseReason || "증상이 복합적이거나 판별이 까다로워 마지막 추가 확인 질문을 생성했습니다."}
-            </div>
-          )}
-
           {questions.map((q, qIndex) => {
-            const picked = selectedByQ[q.id] || [];
+            const qLabel = q.id || `Q${qIndex + 1}`;
+            const picked = selectedByQ[qLabel] || [];
             return (
-              <div key={q.id} className="space-y-2.5">
+              <div key={qLabel} className="space-y-2.5">
                 <p className="text-sm font-semibold text-[#0F172A]">
                   <span className="font-mono tabular-nums text-[#1E40AF] mr-1.5">
-                    Q{qIndex + 1}.
+                    {qLabel}.
                   </span>
                   {q.question}
                 </p>
@@ -114,7 +114,7 @@ export function FollowUpCluePanel({
                       <button
                         key={opt}
                         type="button"
-                        onClick={() => toggleOption(q.id, opt)}
+                        onClick={() => toggleOption(qLabel, opt)}
                         className={`inline-flex min-h-[44px] items-center gap-1.5 rounded-lg px-3.5 py-2 text-xs font-semibold text-left transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#1E40AF] ${
                           isSelected
                             ? "bg-[#1E40AF] text-white"
@@ -157,13 +157,13 @@ export function FollowUpCluePanel({
             disabled={!hasSelection || isLoading}
             className="flex min-h-[48px] w-full items-center justify-center gap-2 rounded-lg bg-[#0F172A] px-4 py-3 text-sm font-semibold text-white transition-colors hover:bg-[#1E293B] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#1E40AF] disabled:cursor-not-allowed disabled:bg-[#94A3B8]"
           >
-            <span>{isLoading ? "추가 단서 반영 중..." : "선택한 단서로 후보 우선순위 좁히기"}</span>
+            <span>{submitLabel}</span>
             <ArrowRight className="h-4 w-4" aria-hidden="true" />
           </button>
         </div>
       ) : (
         <div className="mt-4 rounded-lg border border-[#D8E2EE] bg-[#F4F7FB] px-3.5 py-3 text-sm text-[#0F172A]">
-          추가 단서 확인이 완료되었습니다. 오른쪽 <strong>유력 의심 후보군</strong>과{" "}
+          1·2차 가설 검증이 완료되었습니다. 오른쪽 <strong>유력 의심 후보군(최종 리포트)</strong>과{" "}
           <strong>현장 점검 체크리스트</strong>를 확인해 주세요.
         </div>
       )}

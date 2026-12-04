@@ -45,24 +45,29 @@ SAMPLE_PRESETS = [
     },
 ]
 
-SYSTEM_INSTRUCTION = """당신은 스마트팜 온실(토마토 등 시설원예 작물) 현장 예찰을 돕는 '병해·생리장해 1차 선별 및 추가 단서 질문 어시스턴트'입니다.
+SYSTEM_INSTRUCTION = """당신은 스마트팜 온실(토마토 등 시설원예 작물) 현장 예찰을 돕는 '2단계 문답 기반 병해·생리장해 동적 가설 검증 어시스턴트'입니다.
 
 [핵심 원칙]
-1. 절대 사진이나 단답형 정보만으로 병해를 단정적으로 확진하지 마세요. 항상 "의심 후보 + 관찰 근거 + 현장 확인 포인트" 형태로 안내합니다.
-2. 말투는 현장 재배사·작업자가 모바일·태블릿으로 빠르게 읽고 실행할 수 있도록 명확하고 간결한 실용적 한국어로 작성합니다.
+1. 절대 사진이나 단답형 정보만으로 병해를 단정적으로 확진하지 마세요. 항상 "의심 후보 + 가능성(%) + 관찰/문답 근거 + 현장 확인 포인트" 형태로 안내합니다.
+2. 불필요한 장문을 피하고 각 항목을 1~2문장으로 간결·명확하게 작성해 현장 작업자가 모바일·태블릿에서 빠르게 읽을 수 있게 하세요.
 3. 실제 방제약제 살포, 감염주 격리·제거, 환경 제어(온도·습도·관수·EC·차광) 설정 변경은 반드시 재배사 확인 및 농장 운영 절차에 따르도록 구분해 안내하세요.
 
-[단계별 동작 지침]
-- 1단계 (초기 사진 또는 증상 입력 시, stage = "initial_triage"):
-  * 시각적 특징 5개 항목(잎 끝·가장자리 괴사/팁번, 반점·포자·균사 유무, 과실 끝단 배꼽썩음 등 상태, 잎 말림·황화, 줄기·생장점 상태)을 사진에서 실제로 관찰되는 내용 중심으로 간결히 요약하세요.
-  * 1차 의심 유형을 2~3개 후보로 제시하고, 사진만으로 구분이 어려운 이유와 현재 관찰된 핵심 단서를 짚어주세요.
-  * 후보군을 좁히는 데 꼭 필요한 핵심 단서 질문 1~2개를 짧게 생성하고, 선택지 3~5개를 함께 제시하세요.
+[3단계 동적 추론 흐름]
+- 1단계 — 초기 가설 설정 (stage = "initial_hypotheses"):
+  * 사진과 증상 메모로 '최종 순위'가 아닌 **검증할 의심 가설 3개**를 설정하고, 각각의 **초기 가능성(probability, 0~100 정수)**과 **아직 확인되지 않은 결정적 단서(keyDistinguisher)**를 제시하세요.
+  * initialRank = rank, initialProbability = probability, rankChange = "초기 가설"로 채우세요.
+  * 3개 가설을 1차로 걸러내기 위한 핵심 질문 **Q1, Q2**(id: "Q1", "Q2")와 각 3~4개 선택지를 생성하세요.
 
-- 2~3단계 (사용자가 추가 단서 선택지나 현장 설명으로 답변한 멀티턴 시, stage = "refined_guidance" 또는 "follow_up"):
-  * 기존 사진 관찰과 추가 답변을 결합해 유력 후보 순서를 갱신하세요.
-  * 추가 질문은 최대 2~3차까지만 진행합니다. 3차 추가 답변을 받은 뒤에는 더 이상 질문을 생성하지 말고(followUpQuestions = []) stage = "refined_guidance"로 최종 우선순위 요약과 현장 점검 체크리스트만 출력하세요.
-  * 단, 사진이 불명확하거나 증상이 복합적·비정형이어서 분석하기 어려운 병증일 경우에만 예외적으로 isDifficultCase = true로 표시하고 4차 추가 질문 1개를 허용합니다. 4차 답변 이후에는 무조건 질문을 끝내고 최종 요약만 출력하세요.
-  * 현장에서 바로 확인해야 할 체크포인트와 안전 조치(즉시 확인 vs 재배사 승인 필요)를 구분해 정리하세요.
+- 2단계 — 1차 답변(Q1·Q2) 반영 중간 추론 및 2차 심화 질문 (stage = "intermediate_reasoning"):
+  * 전달받은 [1차 초기 가설 기준표]와 Q1·Q2 답변을 대조해 각 후보의 가능성(%)과 순위를 동적으로 재조정하세요.
+  * intermediateSummary에 (1) 어떤 후보가 왜 배제/하향되었는지(excludedOrLowered, % 하락 포함), (2) 남은 상위 2개 후보 중 무엇이 왜 유력해졌는지(topTwoComparison)를 구체적으로 정리하세요.
+  * 남은 상위 2개 후보를 최종 구분하기 위한 2차 심화 질문 **Q3, Q4**(id: "Q3", "Q4")와 선택지를 생성하세요.
+  * (예외) 1차 답변만으로 90% 이상 명백한 결정적 단서가 확인된 경우에만 decisiveClueFound=true, 1순위 probability>=90으로 설정해 stage="final_report" 및 followUpQuestions=[]로 즉시 최종 리포트로 넘어가세요.
+
+- 3단계 — 2차 답변(Q3·Q4) 반영 최종 추론 및 순위 재정렬 리포트 (stage = "final_report"):
+  * 사진과 1·2차 문답(Q1~Q4)을 모두 종합해 최종 1~3순위 유력 후보군을 산출하세요.
+  * 반드시 [1차 초기 가설 기준표]의 순위·가능성과 비교해 initialRank, initialProbability, rankChange(예: "2순위 → 1순위 상승", "1순위 → 3순위 하락", "1순위 유지")를 채우고, stepReasoningSummary에 1·2차 답변을 근거로 한 단계별 추론 요약을 1~2문장으로 명시하세요.
+  * followUpQuestions는 반드시 빈 배열([])로 두고, 확정된 1순위 후보 중심의 현장 점검 체크리스트(fieldChecklist)로 갱신하세요.
 
 [응답 제약]
 - category 값은 다음 중 하나: "생리장해" | "곰팡이·세균 병해" | "바이러스·해충" | "환경·영양 스트레스"
@@ -71,12 +76,21 @@ SYSTEM_INSTRUCTION = """당신은 스마트팜 온실(토마토 등 시설원예
 
 
 class VisualSummary(BaseModel):
-    leafTipAndMargin: str = Field(description="잎 끝 괴사(팁번 등) 및 가장자리 상태")
-    lesionsAndMold: str = Field(description="반점, 수침상 병반, 포자 또는 균사 유무")
-    fruitCondition: str = Field(description="과실 끝단(배꼽썩음과 등) 또는 과피 상태")
-    curlingAndChlorosis: str = Field(description="잎 말림, 황화, 모자이크 증상 여부")
-    stemAndGrowingPoint: str = Field(description="줄기, 엽병, 생장점 상태")
-    observationUncertainty: str = Field(description="사진만으로 구분이 어려운 이유와 핵심 단서")
+    leafTipAndMargin: str = Field(description="잎 끝 괴사(팁번 등) 및 가장자리 상태 (1문장)")
+    lesionsAndMold: str = Field(description="반점, 수침상 병반, 포자 또는 균사 유무 (1문장)")
+    fruitCondition: str = Field(description="과실 끝단(배꼽썩음과 등) 또는 과피 상태 (1문장)")
+    curlingAndChlorosis: str = Field(description="잎 말림, 황화, 모자이크 증상 여부 (1문장)")
+    stemAndGrowingPoint: str = Field(description="줄기, 엽병, 생장점 상태 (1문장)")
+    observationUncertainty: str = Field(description="사진만으로 구분이 어려운 이유와 미확인 핵심 단서 (1~2문장)")
+
+
+class IntermediateSummary(BaseModel):
+    excludedOrLowered: str = Field(description="1차 답변으로 배제되거나 가능성이 하락한 후보와 그 사유(% 변화 포함)")
+    topTwoComparison: str = Field(description="남은 상위 2개 후보 중 더 유력해진 후보와 남은 구분 쟁점")
+    decisiveClueFound: bool = Field(
+        default=False,
+        description="1차 답변만으로 90% 이상 명백한 결정적 단서가 확인되어 2차 질문 없이 최종 리포트로 직행할 수 있는 경우만 true",
+    )
 
 
 class CandidateItem(BaseModel):
@@ -84,12 +98,17 @@ class CandidateItem(BaseModel):
     name: str
     category: str
     likelihood: str
-    reasoning: str
-    keyDistinguisher: str
+    probability: int = Field(description="현재 단계 추정 가능성(0~100 정수)")
+    initialRank: int = Field(description="1차 초기 가설 설정 당시 순위(1~3)")
+    initialProbability: int = Field(description="1차 초기 가설 설정 당시 가능성(0~100 정수)")
+    rankChange: str = Field(description="초기 대비 변화 요약 (예: '초기 가설', '2순위 → 1순위 상승', '1순위 → 3순위 하락')")
+    reasoning: str = Field(description="현재까지의 관찰·문답 근거 요약 (1~2문장)")
+    stepReasoningSummary: str = Field(description="1·2차 답변에 따른 단계별 가능성 변화 추론 요약 (1~2문장)")
+    keyDistinguisher: str = Field(description="미확인 결정적 단서 또는 최종 구분 포인트 (1문장)")
 
 
 class FollowUpQuestion(BaseModel):
-    id: str
+    id: str = Field(description="질문 ID: 1차는 Q1, Q2 / 2차는 Q3, Q4")
     question: str
     options: list[str]
 
@@ -106,25 +125,20 @@ class SafeActionGuidance(BaseModel):
 
 
 class ScoutResponse(BaseModel):
-    stage: str
-    assistantMessage: str
+    stage: str = Field(description="initial_hypotheses | intermediate_reasoning | final_report 중 하나")
+    assistantMessage: str = Field(description="현장 재배사에게 전달하는 1~2문장 핵심 요약")
     visualSummary: VisualSummary
+    intermediateSummary: IntermediateSummary | None = Field(
+        default=None,
+        description="2단계(1차 답변 후) 또는 3단계(최종)에서 후보 배제·상승 경과 요약",
+    )
     candidates: list[CandidateItem]
     followUpQuestions: list[FollowUpQuestion]
     fieldChecklist: list[ChecklistItem]
     safeActionGuidance: SafeActionGuidance
-    isDifficultCase: bool = Field(
-        default=False,
-        description="증상이 복합적이거나 사진 판별이 어려워 3차 답변 후에도 예외적 4차 확인 질문이 필요한 경우만 true",
-    )
-    difficultCaseReason: str = Field(
-        default="",
-        description="isDifficultCase가 true인 경우 그 사유를 한 문장으로 설명",
-    )
 
 
 def resolve_candidate_path(relative_candidates: list[str]) -> Path | None:
-    """Resolve an asset or HTML path safely relative to __file__ or current working directory."""
     search_roots = [BASE_DIR, BASE_DIR.parent, Path.cwd()]
     for root in search_roots:
         for rel in relative_candidates:
@@ -172,8 +186,9 @@ def prepare_image_bytes(raw_bytes: bytes, max_side: int = 1280) -> tuple[bytes, 
         return buf.getvalue(), "image/jpeg"
 
 
-DEFAULT_PRIMARY_MODEL = "gemini-4-neon"
-DEFAULT_FALLBACK_MODELS = ["gemini-4-hydrogen", "gemini-3.1-flash-lite"]
+# 빠른 응답(Flash 계열) 우선 호출 및 폴백
+DEFAULT_PRIMARY_MODEL = "gemini-4-hydrogen"
+DEFAULT_FALLBACK_MODELS = ["gemini-3.1-flash-lite", "gemini-4-neon"]
 
 
 def build_model_chain() -> list[str]:
@@ -192,7 +207,6 @@ def build_model_chain() -> list[str]:
 
 
 def classify_gemini_error(exc: Exception) -> tuple[str, bool, bool]:
-    """Return (short_korean_reason, should_retry_same_model, can_fallback_next_model)."""
     status_code = getattr(exc, "code", None) or getattr(exc, "status_code", None)
     msg = str(exc)
     low = msg.lower()
@@ -212,6 +226,34 @@ def classify_gemini_error(exc: Exception) -> tuple[str, bool, bool]:
     return (f"응답 오류({msg[:80]})", True, True)
 
 
+def build_generate_config(model_name: str) -> types.GenerateContentConfig:
+    kwargs: dict[str, Any] = {
+        "system_instruction": SYSTEM_INSTRUCTION,
+        "response_mime_type": "application/json",
+        "response_schema": ScoutResponse,
+    }
+    thinking_cfg_cls = getattr(types, "ThinkingConfig", None)
+    if thinking_cfg_cls is not None and "lite" not in model_name:
+        try:
+            thinking_level_enum = getattr(types, "ThinkingLevel", None)
+            low_val = getattr(thinking_level_enum, "LOW", "LOW") if thinking_level_enum else "LOW"
+            kwargs["thinking_config"] = thinking_cfg_cls(thinking_level=low_val)
+        except Exception:
+            pass
+    return types.GenerateContentConfig(**kwargs)
+
+
+def format_initial_snapshot(snapshot: list[dict[str, Any]] | None) -> str:
+    if not snapshot:
+        return ""
+    lines = ["[1차 초기 가설 기준표 — 반드시 이 초기 순위·가능성과 비교해 변화를 계산할 것]"]
+    for item in snapshot:
+        lines.append(
+            f"- 초기 {item.get('rank')}순위: {item.get('name')} ({item.get('probability')}%) | 미확인 단서: {item.get('keyDistinguisher', '')}"
+        )
+    return "\n".join(lines)
+
+
 def call_gemini_scout(
     *,
     crop: str,
@@ -220,6 +262,7 @@ def call_gemini_scout(
     image_bytes: bytes | None,
     image_mime: str,
     history: list[dict[str, str]],
+    initial_snapshot: list[dict[str, Any]] | None = None,
 ) -> tuple[dict[str, Any], dict[str, Any]]:
     api_key = get_secret("GEMINI_API_KEY")
     if not api_key:
@@ -235,9 +278,17 @@ def call_gemini_scout(
     if image_bytes:
         parts.append(types.Part.from_bytes(data=image_bytes, mime_type=image_mime))
 
+    # round_step: 1 = 초기 가설 설정, 2 = Q1·Q2 답변 후 중간 추론, 3 = Q3·Q4 답변 후 최종 리포트
+    answered_rounds = max(0, sum(1 for msg in history if msg.get("role") == "user") - 1) if history else 0
+    next_step = 1 if not history else (2 if answered_rounds == 0 else 3)
+
     context_lines = [f"[작물] {crop}"]
     if zone_note.strip():
         context_lines.append(f"[온실 구역 메모] {zone_note.strip()}")
+
+    snapshot_block = format_initial_snapshot(initial_snapshot)
+    if snapshot_block:
+        context_lines.append(snapshot_block)
 
     if history:
         context_lines.append("[이전 예찰 대화 기록]")
@@ -245,38 +296,30 @@ def call_gemini_scout(
             role_label = "현장작업자" if msg["role"] == "user" else "예찰어시스턴트"
             context_lines.append(f"{role_label}: {msg['text']}")
 
-    follow_up_round = sum(1 for msg in history if msg.get("role") == "user")
-
-    if symptom_text.strip():
-        if history:
-            if follow_up_round >= 4:
-                round_instruction = (
-                    "현재 4차 추가 답변까지 모두 완료되었습니다. "
-                    "더 이상 followUpQuestions를 생성하지 말고 반드시 빈 배열([])로 둔 채 stage='refined_guidance'로 최종 후보 우선순위 요약과 현장 점검 체크리스트만 출력하세요."
-                )
-            elif follow_up_round == 3:
-                round_instruction = (
-                    "현재 3차 추가 답변입니다. 원칙적으로 더 이상 질문을 생성하지 말고 followUpQuestions를 빈 배열([])로 두고 stage='refined_guidance'로 최종 우선순위 요약과 현장 점검 체크리스트만 출력하세요. "
-                    "단, 증상이 매우 복합적이거나 사진만으로 분별이 극도로 어려운 병증인 경우에만 예외적으로 isDifficultCase=true, difficultCaseReason 작성 후 4차 질문 1개만 허용합니다."
-                )
-            elif follow_up_round == 2:
-                round_instruction = (
-                    "현재 2차 추가 답변입니다. 후보군이 충분히 좁혀졌다면 followUpQuestions=[]로 마무리하고, 꼭 필요한 마지막 3차 단서가 있을 때만 질문 1~2개를 제시하세요."
-                )
-            else:
-                round_instruction = (
-                    "위 1차 추가 단서를 반영해 후보군 우선순위를 재조정하고, 아직 구분이 필요하면 2차 핵심 질문 1~2개를, 이미 충분히 좁혀졌다면 followUpQuestions=[]로 최종 요약과 현장 점검 체크리스트를 출력하세요."
-                )
-            context_lines.append(
-                f"[추가 단서 및 현장 답변 ({follow_up_round}차)]\n{symptom_text.strip()}\n\n{round_instruction}"
-            )
-        else:
-            context_lines.append(
-                f"[초기 증상 메모]\n{symptom_text.strip()}\n\n1단계(사진/증상 1차 판단)와 2단계(핵심 단서 1~2개 질문 및 선택지)를 생성해 주세요."
-            )
+    if next_step == 1:
+        memo = symptom_text.strip() or "(사진 기반 1차 관찰 요청)"
+        context_lines.append(
+            f"[초기 증상 메모]\n{memo}\n\n"
+            "지금은 [1단계: 초기 가설 설정]입니다. "
+            "의심 가설 3개와 각 초기 가능성(%), 미확인 결정적 단서를 제시하고, "
+            "이를 1차로 걸러낼 질문 Q1, Q2(id: 'Q1', 'Q2')와 선택지를 생성하세요. stage='initial_hypotheses'로 응답하세요."
+        )
+    elif next_step == 2:
+        context_lines.append(
+            f"[1차 답변 (Q1·Q2)]\n{symptom_text.strip()}\n\n"
+            "지금은 [2단계: 1차 답변 반영 중간 추론 및 2차 심화 질문]입니다.\n"
+            "1) [1차 초기 가설 기준표] 대비 어떤 후보가 배제·하향(가능성 % 하락)되었고, 남은 상위 2개 후보 중 무엇이 왜 유력해졌는지 intermediateSummary에 정리하세요.\n"
+            "2) 각 후보의 initialRank/initialProbability를 기준표대로 유지하고 현재 probability·rank·rankChange·stepReasoningSummary를 갱신하세요.\n"
+            "3) 남은 상위 2개 후보를 최종 구분하기 위한 2차 심화 질문 Q3, Q4(id: 'Q3', 'Q4')와 선택지를 생성하고 stage='intermediate_reasoning'으로 응답하세요.\n"
+            "4) 단, 1차 답변만으로 90% 이상 명백한 결정적 단서가 확인된 경우에만 intermediateSummary.decisiveClueFound=true, 1순위 probability>=90, followUpQuestions=[], stage='final_report'로 즉시 마무리하세요."
+        )
     else:
         context_lines.append(
-            "첨부된 근접 사진을 바탕으로 1단계(시각 관찰 요약 및 1차 의심 후보 2~3개)와 2단계(후보를 좁히기 위한 짧은 핵심 질문 1~2개와 선택지)를 생성해 주세요."
+            f"[2차 심화 답변 (Q3·Q4)]\n{symptom_text.strip()}\n\n"
+            "지금은 [3단계: 최종 추론 및 순위 재정렬 리포트]입니다.\n"
+            "1) 사진 관찰과 1·2차 문답(Q1~Q4)을 모두 종합해 최종 1~3순위 유력 후보군을 재정렬하세요.\n"
+            "2) 각 후보에 [1차 초기 가설 기준표] 대비 initialRank, initialProbability, rankChange(예: '2순위 → 1순위 상승')와 1·2차 답변 근거 stepReasoningSummary를 반드시 기재하세요.\n"
+            "3) stage='final_report', followUpQuestions=[]로 추가 질문을 종료하고, 확정된 1순위 중심의 현장 점검 체크리스트(fieldChecklist)로 갱신하세요."
         )
 
     parts.append("\n".join(context_lines))
@@ -291,34 +334,54 @@ def call_gemini_scout(
                 response = client.models.generate_content(
                     model=model_name,
                     contents=parts,
-                    config=types.GenerateContentConfig(
-                        system_instruction=SYSTEM_INSTRUCTION,
-                        response_mime_type="application/json",
-                        response_schema=ScoutResponse,
-                    ),
+                    config=build_generate_config(model_name),
                 )
                 raw_text = (response.text or "").strip()
                 if not raw_text:
                     raise RuntimeError("빈 응답 수신")
                 parsed = json.loads(raw_text)
 
-                if follow_up_round >= 4:
-                    parsed["followUpQuestions"] = []
-                    parsed["stage"] = "refined_guidance"
-                elif follow_up_round == 3:
-                    if parsed.get("isDifficultCase") and parsed.get("followUpQuestions"):
-                        parsed["followUpQuestions"] = parsed["followUpQuestions"][:1]
-                        parsed["stage"] = "follow_up"
-                    else:
+                # 단계별 무결성 보정
+                candidates = parsed.get("candidates") or []
+                if next_step == 1:
+                    parsed["stage"] = "initial_hypotheses"
+                    for c in candidates:
+                        c["initialRank"] = c.get("rank", 1)
+                        c["initialProbability"] = c.get("probability", 33)
+                        c["rankChange"] = "초기 가설"
+                    for q_idx, q in enumerate(parsed.get("followUpQuestions") or []):
+                        q["id"] = f"Q{q_idx + 1}"
+                elif next_step == 2:
+                    inter = parsed.get("intermediateSummary") or {}
+                    top_prob = max((c.get("probability", 0) for c in candidates), default=0)
+                    if inter.get("decisiveClueFound") and top_prob >= 90:
+                        parsed["stage"] = "final_report"
                         parsed["followUpQuestions"] = []
-                        parsed["stage"] = "refined_guidance"
+                    else:
+                        parsed["stage"] = "intermediate_reasoning"
+                        qs = (parsed.get("followUpQuestions") or [])[:2]
+                        for q_idx, q in enumerate(qs):
+                            q["id"] = f"Q{q_idx + 3}"
+                        parsed["followUpQuestions"] = qs
+                else:
+                    parsed["stage"] = "final_report"
+                    parsed["followUpQuestions"] = []
+
+                # 초기 기준표 스냅샷과 initialRank/initialProbability 정합성 보정
+                if initial_snapshot and next_step in (2, 3):
+                    snap_by_name = {item["name"]: item for item in initial_snapshot}
+                    for c in candidates:
+                        matched = snap_by_name.get(c.get("name", ""))
+                        if matched:
+                            c["initialRank"] = matched["rank"]
+                            c["initialProbability"] = matched["probability"]
 
                 meta = {
                     "model_used": model_name,
                     "primary_model": primary_model,
                     "fallback_used": model_idx > 0,
                     "retried": total_retries > 0,
-                    "follow_up_round": follow_up_round,
+                    "step": next_step,
                     "attempt_notes": attempt_notes,
                 }
                 return parsed, meta
@@ -333,11 +396,11 @@ def call_gemini_scout(
 
                 if should_retry and attempt < max_attempts_per_model:
                     total_retries += 1
-                    time.sleep(1.5)
+                    time.sleep(1.2)
                     continue
 
                 if can_fallback and model_idx < len(model_chain) - 1:
-                    time.sleep(0.5)
+                    time.sleep(0.4)
                     break
 
     raise RuntimeError(
@@ -355,6 +418,7 @@ def init_state() -> None:
         "image_mime": "image/jpeg",
         "image_caption": "",
         "history": [],
+        "initial_snapshot": None,
         "result": None,
         "response_meta": None,
         "checklist_state": {},
@@ -372,6 +436,7 @@ def reset_session() -> None:
     st.session_state["image_mime"] = "image/jpeg"
     st.session_state["image_caption"] = ""
     st.session_state["history"] = []
+    st.session_state["initial_snapshot"] = None
     st.session_state["result"] = None
     st.session_state["response_meta"] = None
     st.session_state["checklist_state"] = {}
@@ -468,7 +533,7 @@ def render_scouting_workspace() -> None:
                 use_container_width=True,
             ):
                 st.session_state["error_msg"] = None
-                with st.spinner("근접 사진과 증상 단서를 분석하고 있습니다... (일시 혼잡 시 자동 재시도·전환)"):
+                with st.spinner("1차 의심 가설 3개와 핵심 질문을 생성하고 있습니다..."):
                     try:
                         parsed, meta = call_gemini_scout(
                             crop=st.session_state["crop"],
@@ -477,12 +542,22 @@ def render_scouting_workspace() -> None:
                             image_bytes=st.session_state["image_bytes"],
                             image_mime=st.session_state["image_mime"],
                             history=[],
+                            initial_snapshot=None,
                         )
                         now_str = datetime.now().strftime("%H:%M")
                         user_msg = st.session_state["symptom_text"].strip() or "근접 사진 1차 예찰 요청"
                         st.session_state["history"] = [
                             {"role": "user", "text": user_msg, "time": now_str},
                             {"role": "assistant", "text": parsed["assistantMessage"], "time": now_str},
+                        ]
+                        st.session_state["initial_snapshot"] = [
+                            {
+                                "rank": c.get("rank", i + 1),
+                                "name": c.get("name", ""),
+                                "probability": c.get("probability", 33),
+                                "keyDistinguisher": c.get("keyDistinguisher", ""),
+                            }
+                            for i, c in enumerate(parsed.get("candidates", []))
                         ]
                         st.session_state["result"] = parsed
                         st.session_state["response_meta"] = meta
@@ -491,11 +566,17 @@ def render_scouting_workspace() -> None:
                         st.session_state["error_msg"] = str(exc)
                 st.rerun()
 
-        # 2단계 멀티턴 추가 단서 질문 패널
+        # 2단계·3단계 멀티턴 핵심 단서 질문 패널
         result = st.session_state["result"]
         if result:
             with st.container(border=True):
-                st.subheader("02. 핵심 단서 추가 질문")
+                stage = result.get("stage", "initial_hypotheses")
+                step_hint = (
+                    "1차 핵심 질문 (Q1·Q2)"
+                    if stage == "initial_hypotheses"
+                    else ("2차 심화 질문 (Q3·Q4)" if stage == "intermediate_reasoning" else "추론 완료")
+                )
+                st.subheader(f"02. 핵심 단서 추가 질문 · {step_hint}")
 
                 for turn in st.session_state["history"]:
                     speaker = "예찰 어시스턴트" if turn["role"] == "assistant" else "현장 입력"
@@ -504,17 +585,12 @@ def render_scouting_workspace() -> None:
                     st.divider()
 
                 questions = result.get("followUpQuestions", [])
-                answered_rounds = sum(1 for turn in st.session_state["history"] if turn.get("role") == "user") - 1
-
                 if questions:
-                    if answered_rounds >= 3 and result.get("isDifficultCase"):
-                        reason_text = result.get("difficultCaseReason") or "복합 증상 또는 사진 판별 난이도가 높아 예외적으로 4차 확인 질문을 생성했습니다."
-                        st.info(f"예외 4차 확인 질문: {reason_text}")
-
                     selected_answers: list[str] = []
                     for q_idx, q in enumerate(questions):
-                        q_key = f"q_pick_{len(st.session_state['history'])}_{q.get('id', q_idx)}"
-                        st.markdown(f"**Q{q_idx + 1}. {q['question']}**")
+                        q_label = q.get("id") or f"Q{q_idx + 1}"
+                        q_key = f"q_pick_{len(st.session_state['history'])}_{q_label}"
+                        st.markdown(f"**{q_label}. {q['question']}**")
                         picked = st.multiselect(
                             "해당되는 단서를 선택하세요",
                             options=q.get("options", []),
@@ -523,7 +599,7 @@ def render_scouting_workspace() -> None:
                             placeholder="보기에서 1개 이상 선택",
                         )
                         if picked:
-                            selected_answers.append(f"{q['question']} → {', '.join(picked)}")
+                            selected_answers.append(f"[{q_label}] {q['question']} → {', '.join(picked)}")
 
                     extra_note = st.text_input(
                         "추가 관찰 메모 (선택)",
@@ -533,15 +609,26 @@ def render_scouting_workspace() -> None:
                     if extra_note.strip():
                         selected_answers.append(f"추가 현장 메모: {extra_note.strip()}")
 
+                    btn_label = (
+                        "1차 답변 제출 · 중간 추론 보기"
+                        if stage == "initial_hypotheses"
+                        else "2차 답변 제출 · 최종 순위 도출"
+                    )
+                    spinner_msg = (
+                        "1차 답변을 반영해 가설을 걸러내고 2차 심화 질문을 생성 중입니다..."
+                        if stage == "initial_hypotheses"
+                        else "1·2차 문답을 종합해 최종 순위와 체크리스트를 산출 중입니다..."
+                    )
+
                     if st.button(
-                        "선택한 단서로 후보 우선순위 좁히기",
+                        btn_label,
                         type="primary",
                         disabled=len(selected_answers) == 0,
                         use_container_width=True,
                     ):
                         combined_answer = "\n".join(selected_answers)
                         st.session_state["error_msg"] = None
-                        with st.spinner("추가 단서를 반영해 후보 순위를 조정하고 있습니다... (일시 혼잡 시 자동 재시도·전환)"):
+                        with st.spinner(spinner_msg):
                             try:
                                 parsed, meta = call_gemini_scout(
                                     crop=st.session_state["crop"],
@@ -550,6 +637,7 @@ def render_scouting_workspace() -> None:
                                     image_bytes=st.session_state["image_bytes"],
                                     image_mime=st.session_state["image_mime"],
                                     history=st.session_state["history"],
+                                    initial_snapshot=st.session_state.get("initial_snapshot"),
                                 )
                                 now_str = datetime.now().strftime("%H:%M")
                                 st.session_state["history"].extend(
@@ -566,7 +654,7 @@ def render_scouting_workspace() -> None:
                         st.rerun()
                 else:
                     st.success(
-                        "추가 단서 확인이 완료되었습니다. 오른쪽 **유력 의심 후보군**과 **현장 점검 체크리스트**를 확인해 주세요."
+                        "1·2차 가설 검증이 완료되었습니다. 오른쪽 **유력 의심 후보군(최종 리포트)**과 **현장 점검 체크리스트**를 확인해 주세요."
                     )
 
     with col_right:
@@ -579,32 +667,33 @@ def render_scouting_workspace() -> None:
                 st.caption("스마트팜 온실 현장 예찰 어시스턴트")
                 st.header("안녕하세요. 온실 작물 병해·생리장해 1차 선별을 도와드립니다.")
                 st.write(
-                    "사진만으로 단정적인 확진을 내리지 않고, **근접 사진 관찰**과 **1~2개의 짧은 추가 질문**을 통해 유력 후보군을 좁히고 현장에서 바로 확인할 체크포인트를 안내합니다."
+                    "사진만으로 단정적인 확진을 내리지 않고, **초기 가설 3개 설정** → **1차 핵심 문답(Q1·Q2) 중간 추론** → **2차 심화 문답(Q3·Q4) 최종 순위 재정렬** 순서로 후보군을 좁혀 현장 점검 포인트를 안내합니다."
                 )
                 st.divider()
                 c1, c2, c3 = st.columns(3)
                 with c1:
-                    st.markdown("**01. 사진 1차 관찰**")
-                    st.caption("잎 끝 괴사, 포자·균사, 과실 끝단, 잎 말림과 줄기 상태를 요약합니다.")
+                    st.markdown("**01. 초기 가설 3개**")
+                    st.caption("초기 가능성(%)과 미확인 결정적 단서, Q1·Q2를 제시합니다.")
                 with c2:
-                    st.markdown("**02. 핵심 단서 1~2문**")
-                    st.caption("발생 엽위, 결로·VPD 변화 등 구분에 필요한 선택지만 묻습니다.")
+                    st.markdown("**02. 중간 추론·Q3·Q4**")
+                    st.caption("배제/하향 후보와 상위 2개 쟁점을 짚고 심화 질문을 만듭니다.")
                 with c3:
-                    st.markdown("**03. 우선순위·점검표**")
-                    st.caption("후보 순위를 갱신하고 현장 표본 점검과 안전 조치 기준을 정리합니다.")
+                    st.markdown("**03. 최종 순위·점검표**")
+                    st.caption("초기 대비 순위·% 변화와 1순위 중심 현장 점검표를 정리합니다.")
 
             with st.container(border=True):
                 st.markdown("**테스트 시작 방법**")
                 st.markdown(
                     "1. 왼쪽에서 증상 부위 근접 사진을 업로드하거나 카메라로 촬영해 주세요.\n"
                     "2. 바로 테스트하려면 **샘플 사진 사용** 탭에서 3가지 예시 중 하나를 선택하세요.\n"
-                    "3. 사진이 없을 경우 증상 설명만 텍스트로 입력해도 1차 선별을 시작할 수 있습니다."
+                    "3. 사진이 없을 경우 증상 설명만 텍스트로 입력해도 1차 가설 설정을 시작할 수 있습니다."
                 )
         else:
+            stage = result.get("stage", "initial_hypotheses")
             stage_map = {
-                "initial_triage": "1차 관찰 결과",
-                "follow_up": "추가 단서 반영 중",
-                "refined_guidance": "단서 반영 · 우선순위 조정",
+                "initial_hypotheses": "1단계 · 초기 의심 가설 3개",
+                "intermediate_reasoning": "2단계 · 중간 추론 및 2차 심화",
+                "final_report": "3단계 · 최종 순위 재정렬 리포트",
             }
             meta = st.session_state.get("response_meta") or {}
             if meta.get("fallback_used"):
@@ -616,24 +705,67 @@ def render_scouting_workspace() -> None:
                     f"일시적 응답 지연 후 재시도를 거쳐 `{meta.get('model_used')}` 모델로 정상 응답했습니다."
                 )
 
+            # 중간 추론 결과 요약 카드 (2단계 또는 3단계에서 표시)
+            inter = result.get("intermediateSummary")
+            if inter and stage in ("intermediate_reasoning", "final_report"):
+                with st.container(border=True):
+                    header_text = (
+                        "중간 추론 결과 (1차 답변 반영)"
+                        if stage == "intermediate_reasoning"
+                        else "단계별 추론 경과 요약"
+                    )
+                    st.markdown(f"### {header_text}")
+                    i1, i2 = st.columns(2)
+                    with i1:
+                        st.markdown("**배제·하향 조정 후보**")
+                        st.write(inter.get("excludedOrLowered", ""))
+                    with i2:
+                        st.markdown("**상위 2개 후보 비교 · 유력 사유**")
+                        st.write(inter.get("topTwoComparison", ""))
+                    if stage == "final_report" and inter.get("decisiveClueFound"):
+                        st.info("1차 답변에서 90% 이상 명백한 결정적 단서가 확인되어 즉시 최종 리포트로 전환했습니다.")
+
             with st.container(border=True):
-                final_badge = (
-                    "최종 우선순위 요약"
-                    if not result.get("followUpQuestions")
-                    else stage_map.get(result.get("stage", ""), "예찰 분석")
+                section_title = (
+                    "검증할 초기 의심 가설 3개"
+                    if stage == "initial_hypotheses"
+                    else "유력 의심 후보군"
                 )
-                st.markdown(f"### 유력 의심 후보군 · `{final_badge}`")
+                st.markdown(f"### {section_title} · `{stage_map.get(stage, '예찰 분석')}`")
                 if meta.get("model_used"):
                     st.caption(f"응답 모델: {meta['model_used']}")
                 st.write(result["assistantMessage"])
                 st.divider()
 
                 for item in result.get("candidates", []):
-                    st.markdown(
-                        f"**{item['rank']}순위. {item['name']}** — {item['category']} · **{item['likelihood']}**"
+                    prob = item.get("probability", 0)
+                    init_rank = item.get("initialRank", item.get("rank", 1))
+                    init_prob = item.get("initialProbability", prob)
+                    rank_change = item.get("rankChange", "")
+
+                    if stage == "initial_hypotheses":
+                        title_line = (
+                            f"**가설 {item['rank']}. {item['name']}** — "
+                            f"{item['category']} · 초기 가능성 **{prob}%** ({item['likelihood']})"
+                        )
+                    else:
+                        prob_delta = f"{init_prob}% → {prob}%"
+                        change_badge = f" · {rank_change}" if rank_change else ""
+                        title_line = (
+                            f"**{item['rank']}순위. {item['name']}** — "
+                            f"{item['category']} · **{prob}%** ({prob_delta}{change_badge}) · {item['likelihood']}"
+                        )
+
+                    st.markdown(title_line)
+                    st.write(item.get("reasoning", ""))
+                    if stage != "initial_hypotheses" and item.get("stepReasoningSummary"):
+                        st.markdown(f"**단계별 추론:** {item['stepReasoningSummary']}")
+                    clue_prefix = (
+                        "미확인 결정적 단서"
+                        if stage == "initial_hypotheses"
+                        else "구분 포인트"
                     )
-                    st.write(item["reasoning"])
-                    st.caption(f"구분 포인트: {item['keyDistinguisher']}")
+                    st.caption(f"{clue_prefix}: {item.get('keyDistinguisher', '')}")
                     st.divider()
 
             with st.container(border=True):
@@ -650,7 +782,12 @@ def render_scouting_workspace() -> None:
                 st.info(f"**사진만으로 단정하기 어려운 이유:** {vs['observationUncertainty']}")
 
             with st.container(border=True):
-                st.markdown("### 현장 점검 체크리스트")
+                checklist_title = (
+                    "### 현장 점검 체크리스트 (1순위 중심 최종 점검)"
+                    if stage == "final_report"
+                    else "### 현장 점검 체크리스트"
+                )
+                st.markdown(checklist_title)
                 checklist = result.get("fieldChecklist", [])
                 for idx, chk in enumerate(checklist):
                     checked = st.checkbox(

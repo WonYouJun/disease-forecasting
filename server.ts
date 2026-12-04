@@ -2,18 +2,26 @@ import "dotenv/config";
 import express from "express";
 import path from "path";
 import { fileURLToPath } from "url";
-import { GoogleGenAI, Type } from "@google/genai";
+import { GoogleGenAI, ThinkingLevel, Type } from "@google/genai";
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
 const PORT = 3000;
-const DEFAULT_PRIMARY_MODEL = "gemini-4-neon";
-const DEFAULT_FALLBACK_MODELS = ["gemini-4-hydrogen", "gemini-3.1-flash-lite"];
+// 빠른 응답(Flash 계열) 우선 호출 및 폴백
+const DEFAULT_PRIMARY_MODEL = "gemini-4-hydrogen";
+const DEFAULT_FALLBACK_MODELS = ["gemini-3.1-flash-lite", "gemini-4-neon"];
 
 interface TurnMessage {
   role: "user" | "assistant";
   text: string;
+}
+
+interface InitialSnapshotItem {
+  rank: number;
+  name: string;
+  probability: number;
+  keyDistinguisher: string;
 }
 
 interface AnalyzeRequestBody {
@@ -23,27 +31,32 @@ interface AnalyzeRequestBody {
   imageBase64?: string;
   imageMimeType?: string;
   history?: TurnMessage[];
+  initialSnapshot?: InitialSnapshotItem[];
 }
 
-const SYSTEM_INSTRUCTION = `당신은 스마트팜 온실(토마토 등 시설원예 작물) 현장 예찰을 돕는 '병해·생리장해 1차 선별 및 추가 단서 질문 어시스턴트'입니다.
+const SYSTEM_INSTRUCTION = `당신은 스마트팜 온실(토마토 등 시설원예 작물) 현장 예찰을 돕는 '2단계 문답 기반 병해·생리장해 동적 가설 검증 어시스턴트'입니다.
 
 [핵심 원칙]
-1. 절대 사진이나 단답형 정보만으로 병해를 단정적으로 확진하지 마세요. 항상 "의심 후보 + 관찰 근거 + 현장 확인 포인트" 형태로 안내합니다.
-2. 말투는 현장 재배사·작업자가 모바일·태블릿으로 빠르게 읽고 실행할 수 있도록 명확하고 간결한 실용적 한국어로 작성합니다.
+1. 절대 사진이나 단답형 정보만으로 병해를 단정적으로 확진하지 마세요. 항상 "의심 후보 + 가능성(%) + 관찰/문답 근거 + 현장 확인 포인트" 형태로 안내합니다.
+2. 불필요한 장문을 피하고 각 항목을 1~2문장으로 간결·명확하게 작성해 현장 작업자가 모바일·태블릿에서 빠르게 읽을 수 있게 하세요.
 3. 실제 방제약제 살포, 감염주 격리·제거, 환경 제어(온도·습도·관수·EC·차광) 설정 변경은 반드시 재배사 확인 및 농장 운영 절차에 따르도록 구분해 안내하세요.
 
-[단계별 동작 지침]
-- 1단계 (초기 사진 또는 증상 입력 시, stage = "initial_triage"):
-  * 시각적 특징 5개 항목(잎 끝·가장자리 괴사/팁번, 반점·포자·균사 유무, 과실 끝단 배꼽썩음 등 상태, 잎 말림·황화, 줄기·생장점 상태)을 사진에서 실제로 관찰되는 내용 중심으로 간결히 요약하세요. (사진이 없거나 해당 부위가 안 보이면 "사진에서 확인 불가"로 정직하게 표기)
-  * 1차 의심 유형(예: 생리장해·칼슘/수분 이동 불량 계열, 습성 곰팡이 병해 의심, 바이러스·해충·환경 스트레스 의심 등)을 2~3개 후보로 제시하세요.
-  * 사진만으로 구분이 어려운 이유와 현재 관찰된 핵심 단서를 명확히 짚어주세요.
-  * 후보군을 좁히는 데 꼭 필요한 핵심 단서 질문 1~2개를 짧게 생성하고, 모바일에서 터치 한 번으로 고를 수 있는 3~5개의 간단한 선택지(보기)를 함께 제시하세요.
+[3단계 동적 추론 흐름]
+- 1단계 — 초기 가설 설정 (stage = "initial_hypotheses"):
+  * 사진과 증상 메모로 '최종 순위'가 아닌 **검증할 의심 가설 3개**를 설정하고, 각각의 **초기 가능성(probability, 0~100 정수)**과 **아직 확인되지 않은 결정적 단서(keyDistinguisher)**를 제시하세요.
+  * initialRank = rank, initialProbability = probability, rankChange = "초기 가설"로 채우세요.
+  * 3개 가설을 1차로 걸러내기 위한 핵심 질문 **Q1, Q2**(id: "Q1", "Q2")와 각 3~4개 선택지를 생성하세요.
 
-- 2~3단계 (사용자가 추가 단서 선택지나 현장 설명으로 답변한 멀티턴 시, stage = "refined_guidance" 또는 추가 단서 필요 시 "follow_up"):
-  * 기존 사진 관찰과 사용자의 추가 답변을 결합하여 유력 후보 순서를 갱신하고 reasoning을 업데이트하세요.
-  * 추가 질문은 최대 2~3차까지만 진행합니다. 3차 추가 답변을 받은 뒤에는 더 이상 질문을 생성하지 말고(followUpQuestions = []) stage = "refined_guidance"로 최종 우선순위 요약과 현장 점검 체크리스트만 출력하세요.
-  * 단, 사진이 불명확하거나 증상이 복합적·비정형이어서 분석하기 어려운 병증일 경우에만 예외적으로 isDifficultCase = true로 표시하고 4차 추가 질문 1개를 허용합니다. 4차 답변 이후에는 무조건 질문을 끝내고 최종 요약만 출력하세요.
-  * 현장에서 바로 확인해야 할 체크포인트(인접 주·다른 엽위 표본 확인, 야간 결로·VPD·급액/EC 이력 점검 등)와 안전 조치(즉시 확인 vs 재배사 승인 필요)를 구분해 정리하세요.
+- 2단계 — 1차 답변(Q1·Q2) 반영 중간 추론 및 2차 심화 질문 (stage = "intermediate_reasoning"):
+  * 전달받은 [1차 초기 가설 기준표]와 Q1·Q2 답변을 대조해 각 후보의 가능성(%)과 순위를 동적으로 재조정하세요.
+  * intermediateSummary에 (1) 어떤 후보가 왜 배제/하향되었는지(excludedOrLowered, % 하락 포함), (2) 남은 상위 2개 후보 중 무엇이 왜 유력해졌는지(topTwoComparison)를 구체적으로 정리하세요.
+  * 남은 상위 2개 후보를 최종 구분하기 위한 2차 심화 질문 **Q3, Q4**(id: "Q3", "Q4")와 선택지를 생성하세요.
+  * (예외) 1차 답변만으로 90% 이상 명백한 결정적 단서가 확인된 경우에만 decisiveClueFound=true, 1순위 probability>=90으로 설정해 stage="final_report" 및 followUpQuestions=[]로 즉시 최종 리포트로 넘어가세요.
+
+- 3단계 — 2차 답변(Q3·Q4) 반영 최종 추론 및 순위 재정렬 리포트 (stage = "final_report"):
+  * 사진과 1·2차 문답(Q1~Q4)을 모두 종합해 최종 1~3순위 유력 후보군을 산출하세요.
+  * 반드시 [1차 초기 가설 기준표]의 순위·가능성과 비교해 initialRank, initialProbability, rankChange(예: "2순위 → 1순위 상승", "1순위 → 3순위 하락", "1순위 유지")를 채우고, stepReasoningSummary에 1·2차 답변을 근거로 한 단계별 추론 요약을 1~2문장으로 명시하세요.
+  * followUpQuestions는 반드시 빈 배열([])로 두고, 확정된 1순위 후보 중심의 현장 점검 체크리스트(fieldChecklist)로 갱신하세요.
 
 [응답 형식]
 반드시 지정된 JSON 스키마로만 응답하세요. category 값은 반드시 다음 4개 중 하나여야 합니다:
@@ -56,23 +69,23 @@ const SCOUT_RESPONSE_SCHEMA = {
   properties: {
     stage: {
       type: Type.STRING,
-      description: "현재 예찰 단계: initial_triage, follow_up, refined_guidance 중 하나",
+      description: "현재 예찰 단계: initial_hypotheses, intermediate_reasoning, final_report 중 하나",
     },
     assistantMessage: {
       type: Type.STRING,
-      description: "현장 재배사에게 전달하는 2~4문장 핵심 브리핑 (확진 표현 금지)",
+      description: "현장 재배사에게 전달하는 1~2문장 핵심 브리핑 (확진 표현 금지)",
     },
     visualSummary: {
       type: Type.OBJECT,
       properties: {
-        leafTipAndMargin: { type: Type.STRING, description: "잎 끝 괴사(팁번 등) 및 가장자리 상태" },
-        lesionsAndMold: { type: Type.STRING, description: "반점, 수침상 병반, 포자 또는 균사 유무" },
-        fruitCondition: { type: Type.STRING, description: "과실 끝단(배꼽썩음과 등) 또는 과피 상태" },
-        curlingAndChlorosis: { type: Type.STRING, description: "잎 말림, 황화, 모자이크 증상 여부" },
-        stemAndGrowingPoint: { type: Type.STRING, description: "줄기, 엽병, 생장점 상태" },
+        leafTipAndMargin: { type: Type.STRING, description: "잎 끝 괴사(팁번 등) 및 가장자리 상태 (1문장)" },
+        lesionsAndMold: { type: Type.STRING, description: "반점, 수침상 병반, 포자 또는 균사 유무 (1문장)" },
+        fruitCondition: { type: Type.STRING, description: "과실 끝단(배꼽썩음과 등) 또는 과피 상태 (1문장)" },
+        curlingAndChlorosis: { type: Type.STRING, description: "잎 말림, 황화, 모자이크 증상 여부 (1문장)" },
+        stemAndGrowingPoint: { type: Type.STRING, description: "줄기, 엽병, 생장점 상태 (1문장)" },
         observationUncertainty: {
           type: Type.STRING,
-          description: "사진만으로 구분이 어려운 이유와 현재 관찰된 핵심 단서",
+          description: "사진만으로 구분이 어려운 이유와 미확인 핵심 단서 (1~2문장)",
         },
       },
       required: [
@@ -84,6 +97,24 @@ const SCOUT_RESPONSE_SCHEMA = {
         "observationUncertainty",
       ],
     },
+    intermediateSummary: {
+      type: Type.OBJECT,
+      properties: {
+        excludedOrLowered: {
+          type: Type.STRING,
+          description: "1차 답변으로 배제되거나 가능성이 하락한 후보와 그 사유(% 변화 포함)",
+        },
+        topTwoComparison: {
+          type: Type.STRING,
+          description: "남은 상위 2개 후보 중 더 유력해진 후보와 남은 구분 쟁점",
+        },
+        decisiveClueFound: {
+          type: Type.BOOLEAN,
+          description: "1차 답변만으로 90% 이상 명백한 결정적 단서가 확인된 경우만 true",
+        },
+      },
+      required: ["excludedOrLowered", "topTwoComparison", "decisiveClueFound"],
+    },
     candidates: {
       type: Type.ARRAY,
       items: {
@@ -93,10 +124,27 @@ const SCOUT_RESPONSE_SCHEMA = {
           name: { type: Type.STRING },
           category: { type: Type.STRING },
           likelihood: { type: Type.STRING },
+          probability: { type: Type.INTEGER },
+          initialRank: { type: Type.INTEGER },
+          initialProbability: { type: Type.INTEGER },
+          rankChange: { type: Type.STRING },
           reasoning: { type: Type.STRING },
+          stepReasoningSummary: { type: Type.STRING },
           keyDistinguisher: { type: Type.STRING },
         },
-        required: ["rank", "name", "category", "likelihood", "reasoning", "keyDistinguisher"],
+        required: [
+          "rank",
+          "name",
+          "category",
+          "likelihood",
+          "probability",
+          "initialRank",
+          "initialProbability",
+          "rankChange",
+          "reasoning",
+          "stepReasoningSummary",
+          "keyDistinguisher",
+        ],
       },
     },
     followUpQuestions: {
@@ -136,14 +184,6 @@ const SCOUT_RESPONSE_SCHEMA = {
         growerVerificationRequired: { type: Type.STRING },
       },
       required: ["immediateSafeSteps", "growerVerificationRequired"],
-    },
-    isDifficultCase: {
-      type: Type.BOOLEAN,
-      description: "증상이 복합적이거나 사진 판별이 어려워 3차 답변 후에도 예외적 4차 확인 질문이 필요한 경우만 true",
-    },
-    difficultCaseReason: {
-      type: Type.STRING,
-      description: "isDifficultCase가 true인 경우 그 사유를 한 문장으로 설명",
     },
   },
   required: [
@@ -222,6 +262,17 @@ function getAiClient(): GoogleGenAI {
   });
 }
 
+function formatInitialSnapshot(snapshot?: InitialSnapshotItem[]): string {
+  if (!snapshot || snapshot.length === 0) return "";
+  const lines = ["[1차 초기 가설 기준표 — 반드시 이 초기 순위·가능성과 비교해 변화를 계산할 것]"];
+  for (const item of snapshot) {
+    lines.push(
+      `- 초기 ${item.rank}순위: ${item.name} (${item.probability}%) | 미확인 단서: ${item.keyDistinguisher}`
+    );
+  }
+  return lines.join("\n");
+}
+
 async function startServer() {
   const app = express();
   app.use(express.json({ limit: "20mb" }));
@@ -239,6 +290,7 @@ async function startServer() {
       const imageBase64 = body.imageBase64;
       const imageMimeType = body.imageMimeType || "image/jpeg";
       const history = Array.isArray(body.history) ? body.history : [];
+      const initialSnapshot = Array.isArray(body.initialSnapshot) ? body.initialSnapshot : undefined;
 
       if (!imageBase64 && !symptomText && history.length === 0) {
         return res.status(400).json({
@@ -262,9 +314,14 @@ async function startServer() {
         });
       }
 
+      const answeredRounds =
+        history.length > 0 ? Math.max(0, history.filter((m) => m.role === "user").length - 1) : 0;
+      const nextStep = history.length === 0 ? 1 : answeredRounds === 0 ? 2 : 3;
+
       const contextLines: string[] = [
         `[작물] ${crop}`,
         zoneNote ? `[온실 구역 메모] ${zoneNote}` : "",
+        formatInitialSnapshot(initialSnapshot),
       ].filter(Boolean);
 
       if (history.length > 0) {
@@ -274,31 +331,28 @@ async function startServer() {
         }
       }
 
-      const followUpRound = history.filter((msg) => msg.role === "user").length;
-
-      if (symptomText) {
-        if (history.length > 0) {
-          let roundInstruction =
-            "위 1차 추가 단서를 반영해 후보군 우선순위를 재조정하고, 아직 구분이 필요하면 2차 핵심 질문 1~2개를, 이미 충분히 좁혀졌다면 followUpQuestions=[]로 최종 요약과 현장 점검 체크리스트를 출력하세요.";
-          if (followUpRound >= 4) {
-            roundInstruction =
-              "현재 4차 추가 답변까지 모두 완료되었습니다. 더 이상 followUpQuestions를 생성하지 말고 반드시 빈 배열([])로 둔 채 stage='refined_guidance'로 최종 후보 우선순위 요약과 현장 점검 체크리스트만 출력하세요.";
-          } else if (followUpRound === 3) {
-            roundInstruction =
-              "현재 3차 추가 답변입니다. 원칙적으로 더 이상 질문을 생성하지 말고 followUpQuestions를 빈 배열([])로 두고 stage='refined_guidance'로 최종 우선순위 요약과 현장 점검 체크리스트만 출력하세요. 단, 증상이 매우 복합적이거나 사진만으로 분별이 극도로 어려운 병증인 경우에만 예외적으로 isDifficultCase=true, difficultCaseReason 작성 후 4차 질문 1개만 허용합니다.";
-          } else if (followUpRound === 2) {
-            roundInstruction =
-              "현재 2차 추가 답변입니다. 후보군이 충분히 좁혀졌다면 followUpQuestions=[]로 마무리하고, 꼭 필요한 마지막 3차 단서가 있을 때만 질문 1~2개를 제시하세요.";
-          }
-          contextLines.push(`[추가 단서 및 현장 답변 (${followUpRound}차)]\n${symptomText}\n\n${roundInstruction}`);
-        } else {
-          contextLines.push(
-            `[초기 증상 메모]\n${symptomText}\n\n1단계(사진/증상 1차 판단)와 2단계(핵심 단서 1~2개 질문 및 선택지)를 생성해 주세요.`
-          );
-        }
+      if (nextStep === 1) {
+        const memo = symptomText || "(사진 기반 1차 관찰 요청)";
+        contextLines.push(
+          `[초기 증상 메모]\n${memo}\n\n` +
+            "지금은 [1단계: 초기 가설 설정]입니다. 의심 가설 3개와 각 초기 가능성(%), 미확인 결정적 단서를 제시하고, 이를 1차로 걸러낼 질문 Q1, Q2(id: 'Q1', 'Q2')와 선택지를 생성하세요. stage='initial_hypotheses'로 응답하세요."
+        );
+      } else if (nextStep === 2) {
+        contextLines.push(
+          `[1차 답변 (Q1·Q2)]\n${symptomText}\n\n` +
+            "지금은 [2단계: 1차 답변 반영 중간 추론 및 2차 심화 질문]입니다.\n" +
+            "1) [1차 초기 가설 기준표] 대비 어떤 후보가 배제·하향(가능성 % 하락)되었고, 남은 상위 2개 후보 중 무엇이 왜 유력해졌는지 intermediateSummary에 정리하세요.\n" +
+            "2) 각 후보의 initialRank/initialProbability를 기준표대로 유지하고 현재 probability·rank·rankChange·stepReasoningSummary를 갱신하세요.\n" +
+            "3) 남은 상위 2개 후보를 최종 구분하기 위한 2차 심화 질문 Q3, Q4(id: 'Q3', 'Q4')와 선택지를 생성하고 stage='intermediate_reasoning'으로 응답하세요.\n" +
+            "4) 단, 1차 답변만으로 90% 이상 명백한 결정적 단서가 확인된 경우에만 intermediateSummary.decisiveClueFound=true, 1순위 probability>=90, followUpQuestions=[], stage='final_report'로 즉시 마무리하세요."
+        );
       } else {
         contextLines.push(
-          "첨부된 근접 사진을 바탕으로 1단계(시각 관찰 요약 및 1차 의심 후보 2~3개)와 2단계(후보를 좁히기 위한 짧은 핵심 질문 1~2개와 모바일용 선택지)를 생성해 주세요."
+          `[2차 심화 답변 (Q3·Q4)]\n${symptomText}\n\n` +
+            "지금은 [3단계: 최종 추론 및 순위 재정렬 리포트]입니다.\n" +
+            "1) 사진 관찰과 1·2차 문답(Q1~Q4)을 모두 종합해 최종 1~3순위 유력 후보군을 재정렬하세요.\n" +
+            "2) 각 후보에 [1차 초기 가설 기준표] 대비 initialRank, initialProbability, rankChange(예: '2순위 → 1순위 상승')와 1·2차 답변 근거 stepReasoningSummary를 반드시 기재하세요.\n" +
+            "3) stage='final_report', followUpQuestions=[]로 추가 질문을 종료하고, 확정된 1순위 중심의 현장 점검 체크리스트(fieldChecklist)로 갱신하세요."
         );
       }
 
@@ -312,14 +366,19 @@ async function startServer() {
         const modelName = modelChain[modelIdx];
         for (let attempt = 1; attempt <= maxAttemptsPerModel; attempt++) {
           try {
+            const config: Record<string, unknown> = {
+              systemInstruction: SYSTEM_INSTRUCTION,
+              responseMimeType: "application/json",
+              responseSchema: SCOUT_RESPONSE_SCHEMA,
+            };
+            if (!modelName.includes("lite")) {
+              config.thinkingConfig = { thinkingLevel: ThinkingLevel.LOW };
+            }
+
             const response = await ai.models.generateContent({
               model: modelName,
               contents: { parts },
-              config: {
-                systemInstruction: SYSTEM_INSTRUCTION,
-                responseMimeType: "application/json",
-                responseSchema: SCOUT_RESPONSE_SCHEMA,
-              },
+              config,
             });
 
             const rawText = (response.text ?? "").trim();
@@ -328,17 +387,49 @@ async function startServer() {
             }
 
             const parsed = JSON.parse(rawText);
+            const candidates = Array.isArray(parsed.candidates) ? parsed.candidates : [];
 
-            if (followUpRound >= 4) {
-              parsed.followUpQuestions = [];
-              parsed.stage = "refined_guidance";
-            } else if (followUpRound === 3) {
-              if (parsed.isDifficultCase && Array.isArray(parsed.followUpQuestions) && parsed.followUpQuestions.length > 0) {
-                parsed.followUpQuestions = parsed.followUpQuestions.slice(0, 1);
-                parsed.stage = "follow_up";
-              } else {
+            if (nextStep === 1) {
+              parsed.stage = "initial_hypotheses";
+              for (const c of candidates) {
+                c.initialRank = c.rank ?? 1;
+                c.initialProbability = c.probability ?? 33;
+                c.rankChange = "초기 가설";
+              }
+              if (Array.isArray(parsed.followUpQuestions)) {
+                parsed.followUpQuestions.forEach((q: { id: string }, idx: number) => {
+                  q.id = `Q${idx + 1}`;
+                });
+              }
+            } else if (nextStep === 2) {
+              const inter = parsed.intermediateSummary || {};
+              const topProb = Math.max(0, ...candidates.map((c: { probability?: number }) => c.probability ?? 0));
+              if (inter.decisiveClueFound && topProb >= 90) {
+                parsed.stage = "final_report";
                 parsed.followUpQuestions = [];
-                parsed.stage = "refined_guidance";
+              } else {
+                parsed.stage = "intermediate_reasoning";
+                const qs = Array.isArray(parsed.followUpQuestions)
+                  ? parsed.followUpQuestions.slice(0, 2)
+                  : [];
+                qs.forEach((q: { id: string }, idx: number) => {
+                  q.id = `Q${idx + 3}`;
+                });
+                parsed.followUpQuestions = qs;
+              }
+            } else {
+              parsed.stage = "final_report";
+              parsed.followUpQuestions = [];
+            }
+
+            if (initialSnapshot && (nextStep === 2 || nextStep === 3)) {
+              const snapMap = new Map(initialSnapshot.map((s) => [s.name, s]));
+              for (const c of candidates) {
+                const matched = snapMap.get(c.name);
+                if (matched) {
+                  c.initialRank = matched.rank;
+                  c.initialProbability = matched.probability;
+                }
               }
             }
 
@@ -347,7 +438,7 @@ async function startServer() {
               primaryModel,
               fallbackUsed: modelIdx > 0,
               retried: totalRetries > 0,
-              followUpRound,
+              step: nextStep,
               attemptNotes,
             };
 
@@ -364,12 +455,12 @@ async function startServer() {
 
             if (shouldRetry && attempt < maxAttemptsPerModel) {
               totalRetries++;
-              await sleep(1500);
+              await sleep(1200);
               continue;
             }
 
             if (canFallback && modelIdx < modelChain.length - 1) {
-              await sleep(500);
+              await sleep(400);
               break;
             }
           }
